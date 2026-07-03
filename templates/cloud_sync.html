@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% set active_page = "cloud_sync" %}
+{% block title %}云端同步 - 邮件外链系统{% endblock %}
+
+{% block content %}
+<div x-data="cloudSyncPage()" x-init="init()">
+    <div class="toolbar">
+        <h2>云端同步</h2>
+        <div class="spacer"></div>
+        <button class="btn btn-outline" @click="testConnection()" :disabled="loading">测试连接</button>
+        <button class="btn btn-outline" @click="bootstrap()" :disabled="loading">初始化表结构</button>
+        <button class="btn btn-primary" @click="syncNow()" :disabled="loading">立即同步</button>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+        <div style="font-weight:600;margin-bottom:12px;">Baserow 配置</div>
+        <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px;">
+            <div class="form-group">
+                <label class="form-label">Base URL</label>
+                <input class="form-input" x-model="form.base_url" placeholder="https://api.baserow.io">
+            </div>
+            <div class="form-group">
+                <label class="form-label">Database ID</label>
+                <input class="form-input" type="number" x-model.number="form.database_id" placeholder="123">
+            </div>
+            <div class="form-group">
+                <label class="form-label">认证方式</label>
+                <select class="form-input" x-model="form.auth_mode">
+                    <option value="Token">Token</option>
+                    <option value="Database-Token">Database-Token</option>
+                </select>
+            </div>
+        </div>
+        <div class="form-group">
+            <label class="form-label">API Token</label>
+            <input class="form-input" type="password" x-model="form.api_token" placeholder="留空则保留已保存 token">
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;">
+            <button class="btn btn-primary" @click="saveConfig()" :disabled="loading">保存配置</button>
+            <span style="font-size:12px;color:var(--text-muted)"
+                x-text="config.has_token ? '已保存 token' : '尚未保存 token'"></span>
+            <span style="font-size:12px;color:var(--text-muted)" x-show="config.last_sync_at"
+                x-text="'上次同步: ' + formatDT(config.last_sync_at)"></span>
+        </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+        <div style="font-weight:600;margin-bottom:12px;">建议表</div>
+        <div style="display:grid;grid-template-columns:repeat(3, minmax(180px, 1fr));gap:8px;font-size:13px;">
+            <div>Prospect Domains</div>
+            <div>Contacts</div>
+            <div>Your Sites</div>
+            <div>Outreach Plans</div>
+            <div>Outreach Messages</div>
+            <div>Blocklist</div>
+            <div>Placements</div>
+        </div>
+    </div>
+
+    <div class="card" x-show="result">
+        <div style="font-weight:600;margin-bottom:12px;">最近结果</div>
+        <pre style="white-space:pre-wrap;font-size:12px;background:var(--bg-secondary);padding:12px;border-radius:8px;"
+            x-text="prettyResult"></pre>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function cloudSyncPage() {
+        return {
+            loading: false,
+            config: {},
+            result: null,
+            prettyResult: '',
+            form: {
+                base_url: 'https://api.baserow.io',
+                database_id: '',
+                api_token: '',
+                auth_mode: 'Token',
+            },
+
+            async init() {
+                await this.loadConfig();
+            },
+
+            async loadConfig() {
+                this.config = await apiCall('/api/cloud-sync/config');
+                this.form.base_url = this.config.base_url || 'https://api.baserow.io';
+                this.form.database_id = this.config.database_id || '';
+                this.form.auth_mode = this.config.auth_mode || 'Token';
+                this.form.api_token = '';
+            },
+
+            setResult(data) {
+                this.result = data;
+                this.prettyResult = JSON.stringify(data, null, 2);
+            },
+
+            async saveConfig() {
+                this.loading = true;
+                try {
+                    const res = await apiCall('/api/cloud-sync/config', 'PUT', this.form);
+                    this.setResult(res);
+                    await this.loadConfig();
+                    toast('云端同步配置已保存', 'success');
+                } catch (e) {
+                    toast(e.message, 'error');
+                } finally {
+                    this.loading = false;
+                }
+            },
+
+            async testConnection() {
+                this.loading = true;
+                try {
+                    const res = await apiCall('/api/cloud-sync/test', 'POST');
+                    this.setResult(res);
+                    toast('Baserow 连接成功', 'success');
+                } catch (e) {
+                    toast(e.message, 'error');
+                } finally {
+                    this.loading = false;
+                }
+            },
+
+            async bootstrap() {
+                this.loading = true;
+                try {
+                    const res = await apiCall('/api/cloud-sync/bootstrap', 'POST');
+                    this.setResult(res);
+                    toast('表结构初始化完成', 'success');
+                } catch (e) {
+                    toast(e.message, 'error');
+                } finally {
+                    this.loading = false;
+                }
+            },
+
+            async syncNow() {
+                this.loading = true;
+                try {
+                    const res = await apiCall('/api/cloud-sync/sync', 'POST');
+                    this.setResult(res);
+                    await this.loadConfig();
+                    toast('云端同步完成', 'success');
+                } catch (e) {
+                    toast(e.message, 'error');
+                } finally {
+                    this.loading = false;
+                }
+            },
+        }
+    }
+</script>
+{% endblock %}

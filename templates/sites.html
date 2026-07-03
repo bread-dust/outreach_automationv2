@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% set active_page = "sites" %}
+{% block title %}站点管理 - 邮件外链系统{% endblock %}
+{% block content %}
+<div x-data="sitesPage()" x-init="load()">
+    <div class="card-header" style="margin-bottom:16px">
+        <h2>站点管理</h2>
+        <button class="btn btn-primary" @click="openAdd()">+ 新增站点</button>
+    </div>
+
+    <!-- Table -->
+    <div class="card">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>名称</th>
+                    <th>URL</th>
+                    <th>发件邮箱</th>
+                    <th>品牌简介</th>
+                    <th>状态</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="s in sites" :key="s.id">
+                    <tr>
+                        <td x-text="s.id"></td>
+                        <td x-text="s.name"></td>
+                        <td><a :href="s.url" target="_blank" x-text="s.url" style="color:var(--primary)"></a></td>
+                        <td x-text="s.sender_email || '-'"></td>
+                        <td x-text="(s.brand_description||'').substring(0,30)"></td>
+                        <td><span class="badge" :class="s.is_active ? 'badge-completed' : 'badge-failed'"
+                                x-text="s.is_active ? '启用' : '停用'"></span></td>
+                        <td class="actions">
+                            <button class="btn btn-sm btn-outline" @click="openEdit(s)">编辑</button>
+                            <button class="btn btn-sm btn-outline" @click="toggle(s.id)"
+                                x-text="s.is_active ? '停用' : '启用'"></button>
+                            <button class="btn btn-sm btn-danger" @click="remove(s.id)">删除</button>
+                        </td>
+                    </tr>
+                </template>
+            </tbody>
+        </table>
+        <div class="empty-state" x-show="sites.length===0">
+            <p>暂无站点，点击上方按钮新增</p>
+        </div>
+    </div>
+
+    <!-- Modal -->
+    <div class="modal-overlay" x-show="showModal" x-cloak @click.self="showModal=false">
+        <div class="modal">
+            <div class="modal-title" x-text="editId ? '编辑站点' : '新增站点'"></div>
+            <div class="form-group">
+                <label class="form-label">站点名称 *</label>
+                <input class="form-input" x-model="form.name" placeholder="如: Kgorge">
+            </div>
+            <div class="form-group">
+                <label class="form-label">站点 URL *</label>
+                <input class="form-input" x-model="form.url" placeholder="https://www.example.com">
+            </div>
+            <div class="form-group">
+                <label class="form-label">绑定发件邮箱</label>
+                <select class="form-select" x-model="form.sender_id">
+                    <option value="">-- 不绑定 --</option>
+                    <template x-for="sender in senders" :key="sender.id">
+                        <option :value="sender.id"
+                            x-text="sender.email + (sender.display_name ? ' ('+sender.display_name+')' : '')"></option>
+                    </template>
+                </select>
+            </div>
+            <div class="form-group">
+                <label class="form-label">品牌简介</label>
+                <textarea class="form-textarea" x-model="form.brand_description" rows="3"></textarea>
+            </div>
+            <div class="form-group">
+                <label class="form-label">发信显示名覆盖</label>
+                <input class="form-input" x-model="form.sender_name_override" placeholder="留空则使用发件邮箱默认名">
+            </div>
+            <div class="form-group">
+                <label class="form-label">签名覆盖</label>
+                <textarea class="form-textarea" x-model="form.sender_signature_override" rows="2"
+                    placeholder="留空则使用发件邮箱默认签名"></textarea>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showModal=false">取消</button>
+                <button class="btn btn-primary" @click="save()">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    function sitesPage() {
+        return {
+            sites: [],
+            senders: [],
+            showModal: false,
+            editId: null,
+            form: { name: '', url: '', sender_id: '', brand_description: '', sender_name_override: '', sender_signature_override: '' },
+
+            async load() {
+                try {
+                    this.sites = await apiCall('/api/sites');
+                    this.senders = await apiCall('/api/senders');
+                } catch (e) { toast('加载失败: ' + e.message, 'error'); }
+            },
+
+            openAdd() {
+                this.editId = null;
+                this.form = { name: '', url: '', sender_id: '', brand_description: '', sender_name_override: '', sender_signature_override: '' };
+                this.showModal = true;
+            },
+
+            openEdit(s) {
+                this.editId = s.id;
+                this.form = {
+                    name: s.name, url: s.url,
+                    sender_id: s.sender_id || '',
+                    brand_description: s.brand_description || '',
+                    sender_name_override: s.sender_name_override || '',
+                    sender_signature_override: s.sender_signature_override || ''
+                };
+                this.showModal = true;
+            },
+
+            async save() {
+                try {
+                    const payload = { ...this.form, sender_id: this.form.sender_id ? parseInt(this.form.sender_id) : null };
+                    if (this.editId) {
+                        await apiCall('/api/sites/' + this.editId, 'PUT', payload);
+                    } else {
+                        await apiCall('/api/sites', 'POST', payload);
+                    }
+                    toast('保存成功', 'success');
+                    this.showModal = false;
+                    await this.load();
+                } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+            },
+
+            async toggle(id) {
+                try {
+                    await apiCall('/api/sites/' + id + '/toggle', 'POST');
+                    await this.load();
+                } catch (e) { toast(e.message, 'error'); }
+            },
+
+            async remove(id) {
+                if (!confirm('确定删除该站点？')) return;
+                try {
+                    await apiCall('/api/sites/' + id, 'DELETE');
+                    toast('删除成功', 'success');
+                    await this.load();
+                } catch (e) { toast('删除失败: ' + e.message, 'error'); }
+            }
+        };
+    }
+</script>
+{% endblock %}

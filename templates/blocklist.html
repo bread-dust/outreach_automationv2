@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% set active_page = "blocklist" %}
+{% block title %}忽略名单 - 邮件外链系统{% endblock %}
+{% block content %}
+<div x-data="blocklistPage()" x-init="load()">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
+        <h2>忽略名单</h2>
+        <button class="btn btn-primary" @click="showAddModal = true">+ 添加忽略项</button>
+    </div>
+
+    <!-- Toolbar -->
+    <div class="toolbar" style="display:flex; gap:12px; margin-bottom:16px;">
+        <input type="text" class="form-input" placeholder="搜索邮箱 / 域名 / 原因..." x-model="search"
+            @input.debounce.300ms="load()" style="flex:1; max-width:320px;">
+        <select class="form-input" x-model="typeFilter" @change="load()" style="width:140px;">
+            <option value="">全部类型</option>
+            <option value="email">邮箱</option>
+            <option value="domain">域名</option>
+        </select>
+        <select class="form-input" x-model.number="perPage" @change="page=1; load()" style="width:100px;" title="每页行数">
+            <option value="20">20/页</option>
+            <option value="50">50/页</option>
+            <option value="100">100/页</option>
+            <option value="200">200/页</option>
+        </select>
+    </div>
+
+    <!-- Table -->
+    <div class="card">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>类型</th>
+                    <th>值</th>
+                    <th>原因</th>
+                    <th>添加时间</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-if="items.length === 0">
+                    <tr>
+                        <td colspan="5" style="text-align:center; padding:24px; color:#888;">暂无忽略项</td>
+                    </tr>
+                </template>
+                <template x-for="item in items" :key="item.id">
+                    <tr>
+                        <td>
+                            <span class="badge" :class="item.entry_type === 'email' ? 'badge-blue' : 'badge-orange'"
+                                x-text="item.entry_type === 'email' ? '邮箱' : '域名'"></span>
+                        </td>
+                        <td x-text="item.value"></td>
+                        <td x-text="item.reason || '-'"
+                            style="max-width:300px; overflow:hidden; text-overflow:ellipsis;"></td>
+                        <td x-text="formatDate(item.created_at)"></td>
+                        <td>
+                            <button class="btn btn-sm btn-danger" @click="deleteEntry(item.id)">删除</button>
+                        </td>
+                    </tr>
+                </template>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Pagination -->
+    <div class="pagination" style="display:flex; justify-content:center; gap:8px; margin-top:16px;"
+        x-show="totalPages > 1">
+        <button class="btn btn-sm" :disabled="page <= 1" @click="page--; load()">上一页</button>
+        <span style="line-height:32px;" x-text="'第 ' + page + ' / ' + totalPages + ' 页'"></span>
+        <button class="btn btn-sm" :disabled="page >= totalPages" @click="page++; load()">下一页</button>
+    </div>
+
+    <!-- Add Modal -->
+    <div class="modal-overlay" x-show="showAddModal" x-cloak @click.self="showAddModal = false"
+        style="position:fixed; inset:0; background:rgba(0,0,0,0.4); display:flex; align-items:center; justify-content:center; z-index:1000;">
+        <div class="modal-content card" style="width:480px; padding:24px;" @click.stop>
+            <h3 style="margin-bottom:16px;">添加忽略项</h3>
+            <div style="margin-bottom:12px;">
+                <label style="display:block; margin-bottom:4px; font-weight:600;">类型</label>
+                <select class="form-input" x-model="addForm.entry_type" style="width:100%;">
+                    <option value="email">邮箱</option>
+                    <option value="domain">域名</option>
+                </select>
+            </div>
+            <div style="margin-bottom:12px;">
+                <label style="display:block; margin-bottom:4px; font-weight:600;">值</label>
+                <input type="text" class="form-input" x-model="addForm.value" style="width:100%;"
+                    :placeholder="addForm.entry_type === 'email' ? 'example@domain.com' : 'domain.com'">
+            </div>
+            <div style="margin-bottom:16px;">
+                <label style="display:block; margin-bottom:4px; font-weight:600;">原因</label>
+                <textarea class="form-input" x-model="addForm.reason" rows="3" style="width:100%;"
+                    placeholder="可选，例如：竞争对手、无效地址..."></textarea>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+                <button class="btn" @click="showAddModal = false">取消</button>
+                <button class="btn btn-primary" @click="addEntry()" :disabled="!addForm.value.trim()">确认添加</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    function blocklistPage() {
+        return {
+            items: [],
+            total: 0,
+            page: 1,
+            perPage: 20,
+            totalPages: 1,
+            search: '',
+            typeFilter: '',
+            showAddModal: false,
+            addForm: { entry_type: 'email', value: '', reason: '' },
+
+            async load() {
+                try {
+                    const params = new URLSearchParams({ page: this.page, per_page: this.perPage });
+                    if (this.search) params.set('search', this.search);
+                    if (this.typeFilter) params.set('entry_type', this.typeFilter);
+                    const data = await apiCall('/api/blocklist?' + params.toString());
+                    this.items = data.items;
+                    this.total = data.total;
+                    this.totalPages = data.total_pages;
+                } catch (e) {
+                    console.error('加载忽略名单失败', e);
+                }
+            },
+
+            async addEntry() {
+                const value = this.addForm.value.trim();
+                if (!value) return;
+                try {
+                    await apiCall('/api/blocklist', 'POST', {
+                        entry_type: this.addForm.entry_type,
+                        value: value,
+                        reason: this.addForm.reason || null,
+                    });
+                    this.showAddModal = false;
+                    this.addForm = { entry_type: 'email', value: '', reason: '' };
+                    this.page = 1;
+                    await this.load();
+                } catch (e) {
+                    alert('添加失败: ' + (e.message || e));
+                }
+            },
+
+            async deleteEntry(id) {
+                if (!confirm('确定要删除此忽略项吗？')) return;
+                try {
+                    await apiCall('/api/blocklist/' + id, 'DELETE');
+                    await this.load();
+                } catch (e) {
+                    alert('删除失败: ' + (e.message || e));
+                }
+            },
+
+            formatDate(iso) {
+                if (!iso) return '-';
+                const d = new Date(iso);
+                return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+            },
+        };
+    }
+</script>
+{% endblock %}

@@ -1,0 +1,226 @@
+{% extends "base.html" %}
+{% block title %}系统设置{% endblock %}
+
+{% block content %}
+<div x-data="settingsPage()" x-init="loadSettings()">
+    <div class="page-header">
+        <h1>系统设置</h1>
+    </div>
+
+    <!-- AI API Configuration -->
+    <div class="card" style="max-width:700px;">
+        <div class="card-header">
+            <h2>AI 接口配置</h2>
+        </div>
+        <div class="card-body">
+
+            <!-- Provider Selection -->
+            <div class="form-group">
+                <label class="form-label">AI Provider</label>
+                <div style="display:flex;gap:8px;">
+                    <template x-for="p in ['openai','claude','gemini']" :key="p">
+                        <button class="btn"
+                                :class="form.ai_provider===p ? 'btn-primary' : 'btn-outline'"
+                                @click="switchProvider(p)"
+                                x-text="providerLabels[p]"></button>
+                    </template>
+                </div>
+                <p style="color:var(--text-muted);font-size:12px;margin-top:4px;">
+                    <span x-show="form.ai_provider==='openai'">OpenAI 兼容接口（Sub2API 网关、OpenAI 直连、其他兼容代理）</span>
+                    <span x-show="form.ai_provider==='claude'">Anthropic Claude（直连或 Sub2API 网关）</span>
+                    <span x-show="form.ai_provider==='gemini'">Google Gemini（直连或 Sub2API 网关）</span>
+                </p>
+            </div>
+
+            <!-- Base URL -->
+            <div class="form-group" style="margin-top:12px;">
+                <label class="form-label">Base URL</label>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <input class="form-input" type="text" x-model="form.ai_base_url"
+                           placeholder="留空使用默认地址" style="flex:1;">
+                    <button class="btn btn-secondary btn-sm"
+                            @click="form.ai_base_url=defaults[form.ai_provider]?.base_url||''"
+                            title="重置为默认地址">默认</button>
+                </div>
+                <p style="color:var(--text-muted);font-size:12px;margin-top:2px;"
+                   x-text="'默认: ' + (defaults[form.ai_provider]?.base_url||'')"></p>
+            </div>
+
+            <!-- API Key -->
+            <div class="form-group" style="margin-top:12px;">
+                <label class="form-label">API Key</label>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <template x-if="!editingKey">
+                        <div style="display:flex;gap:8px;align-items:center;width:100%;">
+                            <input class="form-input" type="text" readonly
+                                   :value="settings.ai_key_set ? settings.ai_key_masked : '未设置'"
+                                   style="flex:1;">
+                            <button class="btn btn-secondary" @click="editingKey=true">修改</button>
+                        </div>
+                    </template>
+                    <template x-if="editingKey">
+                        <div style="display:flex;gap:8px;align-items:center;width:100%;">
+                            <input class="form-input" type="text" x-model="form.ai_key"
+                                   placeholder="输入新的 API Key" style="flex:1;">
+                            <button class="btn btn-primary" @click="saveKey()" :disabled="saving">保存</button>
+                            <button class="btn btn-secondary" @click="editingKey=false;form.ai_key=''">取消</button>
+                        </div>
+                    </template>
+                </div>
+            </div>
+
+            <!-- Model -->
+            <div class="form-group" style="margin-top:12px;">
+                <label class="form-label">AI 模型</label>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <input class="form-input" type="text" x-model="form.ai_model"
+                           list="model-suggestions"
+                           placeholder="输入模型名称" style="flex:1;max-width:360px;">
+                    <datalist id="model-suggestions">
+                        <template x-for="m in (defaults[form.ai_provider]?.models||[])" :key="m">
+                            <option :value="m"></option>
+                        </template>
+                    </datalist>
+                    <button class="btn btn-secondary" @click="saveModel()" :disabled="saving">保存</button>
+                </div>
+                <p style="color:var(--text-muted);font-size:12px;margin-top:2px;">
+                    常用: <template x-for="(m, idx) in (defaults[form.ai_provider]?.models||[]).slice(0,4)" :key="m">
+                        <span>
+                            <a href="#" @click.prevent="form.ai_model=m" style="color:var(--primary)"
+                               x-text="m"></a><span x-show="idx < Math.min((defaults[form.ai_provider]?.models||[]).length, 4)-1">, </span>
+                        </span>
+                    </template>
+                </p>
+            </div>
+
+            <!-- Test Connection -->
+            <div style="margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--border);">
+                <button class="btn btn-primary" @click="testConnection()" :disabled="testing">
+                    <span x-show="!testing">测试连接</span>
+                    <span x-show="testing">测试中...</span>
+                </button>
+                <template x-if="testResult">
+                    <div :class="testResult.ok ? 'alert alert-success' : 'alert alert-error'"
+                         style="margin-top:0.75rem;white-space:pre-line;">
+                        <span x-text="testResult.message"></span>
+                    </div>
+                </template>
+            </div>
+
+            <!-- Web Search Notice -->
+            <div x-show="form.ai_provider!=='openai'"
+                 style="margin-top:12px;padding:10px 14px;background:var(--bg-secondary);border-radius:6px;border-left:3px solid var(--warning);font-size:13px;color:var(--text-muted);">
+                注意：域名调研的 web search 功能仅 OpenAI provider 支持。使用其他 provider 时，调研将使用普通对话完成（无实时搜索）。
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast -->
+    <template x-if="toastMsg">
+        <div class="toast" x-text="toastMsg"
+             x-init="setTimeout(()=>toastMsg='', 2500)"></div>
+    </template>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function settingsPage() {
+    return {
+        settings: {},
+        defaults: {},
+        form: { ai_provider: 'openai', ai_base_url: '', ai_key: '', ai_model: '' },
+        editingKey: false,
+        saving: false,
+        testing: false,
+        testResult: null,
+        toastMsg: '',
+        providerLabels: { openai: 'OpenAI 兼容', claude: 'Claude', gemini: 'Gemini' },
+
+        async loadSettings() {
+            const resp = await fetch('/api/settings');
+            this.settings = await resp.json();
+            this.defaults = this.settings.provider_defaults || {};
+            this.form.ai_provider = this.settings.ai_provider || 'openai';
+            this.form.ai_base_url = this.settings.ai_base_url || '';
+            this.form.ai_model = this.settings.ai_model || '';
+        },
+
+        switchProvider(p) {
+            if (p === this.form.ai_provider) return;  // already selected
+            this.form.ai_provider = p;
+            // Auto-fill default base_url and model when switching
+            const d = this.defaults[p] || {};
+            this.form.ai_base_url = d.base_url || '';
+            this.form.ai_model = d.model || '';
+            this.testResult = null;
+            this.saveProviderConfig();
+        },
+
+        async saveProviderConfig() {
+            this.saving = true;
+            try {
+                const resp = await fetch('/api/settings', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        ai_provider: this.form.ai_provider,
+                        ai_base_url: this.form.ai_base_url,
+                        ai_model: this.form.ai_model,
+                    })
+                });
+                if (resp.ok) {
+                    this.toastMsg = 'Provider 已切换';
+                    await this.loadSettings();
+                }
+            } finally { this.saving = false; }
+        },
+
+        async saveKey() {
+            if (!this.form.ai_key.trim()) return;
+            this.saving = true;
+            try {
+                const resp = await fetch('/api/settings', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ ai_key: this.form.ai_key.trim() })
+                });
+                if (resp.ok) {
+                    this.toastMsg = 'API Key 已保存';
+                    this.editingKey = false;
+                    this.form.ai_key = '';
+                    await this.loadSettings();
+                }
+            } finally { this.saving = false; }
+        },
+
+        async saveModel() {
+            if (!this.form.ai_model.trim()) return;
+            this.saving = true;
+            try {
+                const resp = await fetch('/api/settings', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ ai_model: this.form.ai_model.trim() })
+                });
+                if (resp.ok) {
+                    this.toastMsg = '模型已保存';
+                    await this.loadSettings();
+                }
+            } finally { this.saving = false; }
+        },
+
+        async testConnection() {
+            this.testing = true;
+            this.testResult = null;
+            try {
+                const resp = await fetch('/api/settings/test-ai', {method: 'POST'});
+                this.testResult = await resp.json();
+            } catch (e) {
+                this.testResult = {ok: false, message: '请求失败: ' + e.message};
+            } finally { this.testing = false; }
+        }
+    };
+}
+</script>
+{% endblock %}

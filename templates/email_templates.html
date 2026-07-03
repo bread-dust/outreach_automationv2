@@ -1,0 +1,274 @@
+{% extends "base.html" %}
+{% set active_page = "templates" %}
+{% block title %}邮件模板 - 邮件外链系统{% endblock %}
+{% block content %}
+<div x-data="templatesPage()" x-init="load()">
+    <div class="card-header" style="margin-bottom:16px">
+        <h2>邮件模板</h2>
+        <button class="btn btn-primary" @click="openAdd()">+ 新建模板</button>
+    </div>
+
+    <!-- Table -->
+    <div class="card">
+        <div class="toolbar">
+            <select class="form-select" style="width:200px" x-model="siteFilter" @change="load()">
+                <option value="">全部站点</option>
+                <template x-for="s in sites" :key="s.id">
+                    <option :value="s.id" x-text="s.name"></option>
+                </template>
+            </select>
+            <select class="form-select" style="width:160px" x-model="typeFilter" @change="load()">
+                <option value="">全部类型</option>
+                <option value="static">静态模板</option>
+                <option value="ai_outreach">AI 外联</option>
+            </select>
+        </div>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>名称</th>
+                    <th>类型</th>
+                    <th>站点</th>
+                    <th>主题 / AI目标</th>
+                    <th>更新时间</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="t in filteredTemplates" :key="t.id">
+                    <tr>
+                        <td x-text="t.id"></td>
+                        <td x-text="t.name"></td>
+                        <td>
+                            <span class="badge"
+                                :class="t.template_type==='ai_outreach' ? 'badge-running' : 'badge-draft'"
+                                x-text="t.template_type==='ai_outreach' ? 'AI 外联' : '静态'"></span>
+                        </td>
+                        <td x-text="t.site_name || '全局'"></td>
+                        <td
+                            x-text="t.template_type==='ai_outreach' ? (t.ai_goal||'').substring(0,50) : (t.subject_template||'').substring(0,50)">
+                        </td>
+                        <td x-text="formatDT(t.updated_at)"></td>
+                        <td class="actions">
+                            <button class="btn btn-sm btn-outline" @click="openEdit(t)">编辑</button>
+                            <template x-if="t.template_type!=='ai_outreach'">
+                                <button class="btn btn-sm btn-outline" @click="preview(t.id)">预览</button>
+                            </template>
+                            <button class="btn btn-sm btn-danger" @click="remove(t.id)">删除</button>
+                        </td>
+                    </tr>
+                </template>
+            </tbody>
+        </table>
+        <div class="empty-state" x-show="filteredTemplates.length===0">
+            <p>暂无模板</p>
+        </div>
+    </div>
+
+    <!-- Create/Edit Modal -->
+    <div class="modal-overlay" x-show="showModal" x-cloak @click.self="showModal=false">
+        <div class="modal" style="width:700px">
+            <div class="modal-title" x-text="editId ? '编辑模板' : '新建模板'"></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                <div class="form-group">
+                    <label class="form-label">模板名称 *</label>
+                    <input class="form-input" x-model="form.name">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">模板类型 *</label>
+                    <select class="form-select" x-model="form.template_type">
+                        <option value="static">静态模板</option>
+                        <option value="ai_outreach">AI 外联模板</option>
+                    </select>
+                </div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">关联站点（可选）</label>
+                <select class="form-select" x-model="form.site_id">
+                    <option value="">全局模板</option>
+                    <template x-for="s in sites" :key="s.id">
+                        <option :value="s.id" x-text="s.name"></option>
+                    </template>
+                </select>
+            </div>
+
+            <!-- Static template fields -->
+            <div x-show="form.template_type==='static'">
+                <div class="form-group">
+                    <label class="form-label">邮件主题 *</label>
+                    <input class="form-input" x-model="form.subject_template"
+                        placeholder="支持变量: {{site_name}}, {{contact_name}} 等">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">邮件正文 (HTML) *</label>
+                    <textarea class="form-textarea" x-model="form.body_html" rows="10"
+                        style="font-family:monospace;font-size:12px" placeholder="HTML 正文，支持 {{变量}}"></textarea>
+                </div>
+                <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">
+                    支持变量: <code>{{site_name}}</code> <code>{{site_url}}</code> <code>{{sender_name}}</code>
+                    <code>{{contact_email}}</code> <code>{{contact_name}}</code> <code>{{contact_domain}}</code>
+                </div>
+            </div>
+
+            <!-- AI outreach strategy fields -->
+            <div x-show="form.template_type==='ai_outreach'">
+                <div
+                    style="background:#f0f4ff;padding:12px;border-radius:8px;margin-bottom:14px;font-size:13px;color:#4338ca">
+                    AI 外联模板定义写作策略，而非固定正文。系统将根据此策略为每个目标联系人自动生成个性化邮件。
+                </div>
+                <div class="form-group">
+                    <label class="form-label">写作目标 *</label>
+                    <textarea class="form-textarea" x-model="form.ai_goal" rows="2"
+                        placeholder="如: Guest Post / 外链合作，推广我们的家居窗帘品牌"></textarea>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                    <div class="form-group">
+                        <label class="form-label">语气风格</label>
+                        <input class="form-input" x-model="form.ai_tone" placeholder="如: professional-friendly">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">目标长度</label>
+                        <input class="form-input" x-model="form.ai_length_target" placeholder="如: 150-250 words">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">CTA 规则</label>
+                    <input class="form-input" x-model="form.ai_cta_rule" placeholder="如: 一个明确的合作邀请 CTA">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">禁用表达</label>
+                    <textarea class="form-textarea" x-model="form.ai_forbidden_phrases" rows="2"
+                        placeholder="每行一个，如:&#10;I hope this email finds you well&#10;I came across your website"></textarea>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">差异化程度</label>
+                    <select class="form-select" x-model="form.ai_variation_level">
+                        <option value="low">低 - 结构相似，措辞变化</option>
+                        <option value="medium">中 - 切入点和表达都有差异</option>
+                        <option value="high">高 - 完全不同的写作角度</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">额外指令（可选）</label>
+                    <textarea class="form-textarea" x-model="form.ai_extra_instructions" rows="3"
+                        placeholder="给 AI 的补充写作指令..."></textarea>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">备注</label>
+                <textarea class="form-textarea" x-model="form.notes" rows="2"></textarea>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showModal=false">取消</button>
+                <button class="btn btn-primary" @click="save()">保存</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Preview Modal (static only) -->
+    <div class="modal-overlay" x-show="showPreview" x-cloak @click.self="showPreview=false">
+        <div class="modal" style="width:680px">
+            <div class="modal-title">模板预览</div>
+            <div class="form-group">
+                <label class="form-label">主题</label>
+                <div style="padding:8px 12px;background:#f8fafc;border-radius:6px;font-size:14px"
+                    x-text="previewSubject"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">正文</label>
+                <div style="padding:12px;background:#f8fafc;border-radius:6px;font-size:13px;max-height:400px;overflow-y:auto"
+                    x-html="previewBody"></div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showPreview=false">关闭</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    function templatesPage() {
+        const emptyForm = {
+            name: '', template_type: 'static', site_id: '', subject_template: '', body_html: '', notes: '',
+            ai_goal: '', ai_tone: '', ai_length_target: '', ai_cta_rule: '',
+            ai_forbidden_phrases: '', ai_variation_level: 'medium', ai_extra_instructions: ''
+        };
+        return {
+            templates: [], sites: [],
+            siteFilter: '', typeFilter: '',
+            showModal: false, editId: null,
+            form: { ...emptyForm },
+            showPreview: false, previewSubject: '', previewBody: '',
+
+            get filteredTemplates() {
+                let list = this.templates;
+                if (this.typeFilter) list = list.filter(t => t.template_type === this.typeFilter);
+                return list;
+            },
+
+            async load() {
+                try {
+                    this.sites = await apiCall('/api/sites');
+                    const url = this.siteFilter ? '/api/templates?site_id=' + this.siteFilter : '/api/templates';
+                    this.templates = await apiCall(url);
+                } catch (e) { toast('加载失败', 'error'); }
+            },
+
+            openAdd() {
+                this.editId = null;
+                this.form = { ...emptyForm };
+                this.showModal = true;
+            },
+
+            openEdit(t) {
+                this.editId = t.id;
+                this.form = {
+                    name: t.name, template_type: t.template_type || 'static',
+                    site_id: t.site_id || '', subject_template: t.subject_template || '',
+                    body_html: t.body_html || '', notes: t.notes || '',
+                    ai_goal: t.ai_goal || '', ai_tone: t.ai_tone || '',
+                    ai_length_target: t.ai_length_target || '', ai_cta_rule: t.ai_cta_rule || '',
+                    ai_forbidden_phrases: t.ai_forbidden_phrases || '',
+                    ai_variation_level: t.ai_variation_level || 'medium',
+                    ai_extra_instructions: t.ai_extra_instructions || ''
+                };
+                this.showModal = true;
+            },
+
+            async save() {
+                try {
+                    const payload = { ...this.form, site_id: this.form.site_id ? parseInt(this.form.site_id) : null };
+                    if (this.editId) {
+                        await apiCall('/api/templates/' + this.editId, 'PUT', payload);
+                    } else {
+                        await apiCall('/api/templates', 'POST', payload);
+                    }
+                    toast('保存成功', 'success');
+                    this.showModal = false;
+                    await this.load();
+                } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+            },
+
+            async preview(id) {
+                try {
+                    const data = await apiCall('/api/templates/' + id + '/preview', 'POST', {});
+                    this.previewSubject = data.subject;
+                    this.previewBody = data.body;
+                    this.showPreview = true;
+                } catch (e) { toast('预览失败', 'error'); }
+            },
+
+            async remove(id) {
+                if (!confirm('确定删除该模板？')) return;
+                try {
+                    await apiCall('/api/templates/' + id, 'DELETE');
+                    toast('删除成功', 'success');
+                    await this.load();
+                } catch (e) { toast(e.message, 'error'); }
+            }
+        };
+    }
+</script>
+{% endblock %}

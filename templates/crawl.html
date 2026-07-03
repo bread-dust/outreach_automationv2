@@ -1,0 +1,729 @@
+{% extends "base.html" %}
+{% set active_page = "crawl" %}
+
+{% block title %}域名抓取 - 邮件外链系统{% endblock %}
+
+{% block content %}
+<div x-data="crawlApp()" x-init="init()">
+    <!-- 顶部统计栏 -->
+    <div class="stats-row">
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.totalBatches">0</div>
+            <div class="stat-label">总批次</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.totalDomains">0</div>
+            <div class="stat-label">总域名数</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.completed">0</div>
+            <div class="stat-label">已完成</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.emailsFound">0</div>
+            <div class="stat-label">已发现邮箱</div>
+        </div>
+    </div>
+
+    <!-- 操作栏 -->
+    <div class="toolbar">
+        <h2>域名抓取批次</h2>
+        <div class="spacer"></div>
+        <select class="form-select" x-model.number="perPage" @change="page=1; loadBatches()" style="width:100px;" title="每页行数">
+            <option value="20">20/页</option>
+            <option value="50">50/页</option>
+            <option value="100">100/页</option>
+            <option value="200">200/页</option>
+        </select>
+        <button class="btn btn-primary" @click="showModal = true">+ 新建抓取任务</button>
+    </div>
+
+    <!-- 批次列表 -->
+    <div class="table-container" x-show="!detailBatch">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>来源</th>
+                    <th>域名数</th>
+                    <th>状态</th>
+                    <th>邮箱数</th>
+                    <th>创建时间</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="batch in batches" :key="batch.id">
+                    <tr>
+                        <td x-text="batch.id"></td>
+                        <td>
+                            <span x-text="batch.source_type"></span>
+                            <template x-if="batch.source_filename">
+                                <small x-text="'(' + batch.source_filename + ')'" class="text-muted"></small>
+                            </template>
+                        </td>
+                        <td x-text="batch.domain_count"></td>
+                        <td>
+                            <span class="badge" :class="{
+                                      'badge-pending': batch.status === 'pending' || batch.status === 'paused',
+                                      'badge-running': batch.status === 'running',
+                                      'badge-completed': batch.status === 'completed',
+                                      'badge-failed': batch.status === 'failed',
+                                      'badge-warning': batch.status === 'blocked' || batch.status === 'rate_limited'
+                                  }" x-text="statusText(batch.status)">
+                            </span>
+                        </td>
+                        <td x-text="batch.emails_found"></td>
+                        <td x-text="formatTime(batch.created_at)"></td>
+                        <td class="actions">
+                            <button class="btn btn-sm btn-success"
+                                x-show="['pending','failed','blocked','rate_limited'].includes(batch.status)"
+                                @click="startBatch(batch.id)">
+                                开始
+                            </button>
+                            <button class="btn btn-sm btn-success"
+                                x-show="batch.status === 'paused'"
+                                @click="startBatch(batch.id)">
+                                继续
+                            </button>
+                            <button class="btn btn-sm btn-warning"
+                                x-show="batch.status === 'running'"
+                                @click="pauseBatch(batch.id)">
+                                暂停
+                            </button>
+                            <button class="btn btn-sm btn-info" @click="viewDetail(batch.id)">
+                                详情
+                            </button>
+                            <button class="btn btn-sm btn-danger" x-show="batch.status !== 'running'"
+                                @click="deleteBatch(batch.id)">
+                                删除
+                            </button>
+                        </td>
+                    </tr>
+                </template>
+                <tr x-show="batches.length === 0">
+                    <td colspan="7" class="text-center text-muted">暂无抓取批次</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <!-- 分页 -->
+        <div class="pagination" x-show="totalPages > 1">
+            <button class="btn btn-sm" :disabled="page <= 1" @click="page--; loadBatches()">上一页</button>
+            <span x-text="'第 ' + page + ' / ' + totalPages + ' 页'"></span>
+            <button class="btn btn-sm" :disabled="page >= totalPages" @click="page++; loadBatches()">下一页</button>
+        </div>
+    </div>
+
+    <!-- 批次详情 -->
+    <div x-show="detailBatch" class="detail-panel">
+        <div class="toolbar">
+            <h3>
+                <a href="#" @click.prevent="detailBatch = null; loadBatches()">&larr; 返回列表</a>
+                &nbsp;批次 #<span x-text="detailBatch?.id"></span> 详情
+            </h3>
+            <div>
+                <span class="badge" :class="{
+                          'badge-pending': detailBatch?.status === 'pending' || detailBatch?.status === 'paused',
+                          'badge-running': detailBatch?.status === 'running',
+                          'badge-completed': detailBatch?.status === 'completed',
+                          'badge-failed': detailBatch?.status === 'failed',
+                          'badge-warning': detailBatch?.status === 'blocked' || detailBatch?.status === 'rate_limited'
+                      }" x-text="statusText(detailBatch?.status)">
+                </span>
+                <button class="btn btn-sm btn-info" @click="refreshDetail()" style="margin-left: 8px;">刷新</button>
+                <button class="btn btn-sm btn-success"
+                    x-show="detailBatch?.status === 'paused'"
+                    @click="startBatch(detailBatch.id); setTimeout(() => refreshDetail(), 800);"
+                    style="margin-left: 4px;">继续</button>
+                <button class="btn btn-sm btn-warning"
+                    x-show="detailBatch?.status === 'running'"
+                    @click="pauseBatch(detailBatch.id)"
+                    style="margin-left: 4px;">暂停</button>
+                <button class="btn btn-sm btn-warning"
+                    x-show="detailBatch?.status !== 'running'"
+                    @click="retryAllTasks('failed')"
+                    style="margin-left: 4px;">重试失败/阻断</button>
+                <button class="btn btn-sm btn-danger"
+                    x-show="detailBatch?.status !== 'running'"
+                    @click="retryAllTasks('all')"
+                    style="margin-left: 4px;">全部重新抓取</button>
+            </div>
+        </div>
+
+        <div class="stats-row" style="margin-bottom: 16px;">
+            <div class="stat-card">
+                <div class="stat-value" x-text="detailBatch?.domain_count || 0">0</div>
+                <div class="stat-label">域名数</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" x-text="detailBatch?.completed || 0">0</div>
+                <div class="stat-label">已完成</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" x-text="detailBatch?.failed || 0">0</div>
+                <div class="stat-label">失败</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" x-text="detailBatch?.blocked || 0">0</div>
+                <div class="stat-label">已阻断</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" x-text="detailBatch?.rate_limited || 0">0</div>
+                <div class="stat-label">被限流</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" x-text="detailBatch?.emails_found || 0">0</div>
+                <div class="stat-label">邮箱数</div>
+            </div>
+        </div>
+
+        <!-- Task list filters / pagination -->
+        <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px; flex-wrap:wrap;">
+            <select class="form-select" style="width:140px;" x-model="tasksStatusFilter"
+                @change="tasksPage = 1; loadTasks()">
+                <option value="">全部状态</option>
+                <option value="pending">待处理</option>
+                <option value="running">运行中</option>
+                <option value="completed">已完成</option>
+                <option value="failed">失败</option>
+                <option value="blocked">已阻断</option>
+                <option value="rate_limited">被限流</option>
+                <option value="skipped_prescreen">规则预筛拒绝</option>
+            </select>
+            <input type="text" class="form-input" style="width:220px;" placeholder="域名搜索"
+                x-model="tasksSearch"
+                @keydown.enter="tasksPage = 1; loadTasks()">
+            <button class="btn btn-sm btn-outline" @click="tasksPage = 1; loadTasks()">刷新列表</button>
+            <span style="margin-left:auto; color:var(--text-muted); font-size:13px;">
+                共 <span x-text="tasksTotal"></span> 条
+                · 第 <span x-text="tasksPage"></span> / <span x-text="tasksTotalPages"></span> 页
+            </span>
+            <button class="btn btn-sm btn-outline" :disabled="tasksPage <= 1"
+                @click="tasksPage = Math.max(1, tasksPage - 1); loadTasks()">上一页</button>
+            <button class="btn btn-sm btn-outline" :disabled="tasksPage >= tasksTotalPages"
+                @click="tasksPage = Math.min(tasksTotalPages, tasksPage + 1); loadTasks()">下一页</button>
+            <select class="form-select" style="width:90px;" x-model.number="tasksPerPage"
+                @change="tasksPage = 1; loadTasks()">
+                <option :value="50">50/页</option>
+                <option :value="100">100/页</option>
+                <option :value="200">200/页</option>
+                <option :value="500">500/页</option>
+            </select>
+        </div>
+
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>域名</th>
+                    <th>状态</th>
+                    <th>抓取页数</th>
+                    <th>邮箱数</th>
+                    <th>错误信息</th>
+                    <th>最后抓取时间</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="task in detailTasks" :key="task.id">
+                    <tr>
+                        <td x-text="task.domain"></td>
+                        <td>
+                            <span class="badge" :class="{
+                                      'badge-pending': task.status === 'pending',
+                                      'badge-running': task.status === 'running',
+                                      'badge-completed': task.status === 'completed',
+                                      'badge-failed': task.status === 'failed',
+                                      'badge-warning': task.status === 'blocked' || task.status === 'rate_limited'
+                                  }" x-text="statusText(task.status)">
+                            </span>
+                        </td>
+                        <td x-text="task.pages_crawled"></td>
+                        <td x-text="task.emails_found"></td>
+                        <td>
+                            <span class="text-danger" x-text="task.error_message || '-'"></span>
+                        </td>
+                        <td x-text="formatTime(task.last_crawled_at)"></td>
+                        <td class="actions" style="white-space:nowrap;">
+                            <button class="btn btn-sm btn-outline"
+                                x-show="['completed','failed','blocked','rate_limited'].includes(task.status)"
+                                @click="showPageLogs(task.id)">
+                                页面日志
+                            </button>
+                            <button class="btn btn-sm btn-warning"
+                                x-show="['failed','completed','blocked','rate_limited'].includes(task.status)"
+                                @click="retryTask(task.id)">
+                                重试
+                            </button>
+                            <span class="badge badge-running" x-show="task.status === 'running'">抓取中...</span>
+                        </td>
+                    </tr>
+                </template>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- 新建任务弹窗 -->
+    <div class="modal-overlay" x-show="showModal" x-cloak @click.self="showModal = false">
+        <div class="modal">
+            <div class="modal-title">新建抓取任务</div>
+
+            <!-- 输入方式切换 -->
+            <div style="display:flex; gap:8px; margin-bottom:16px;">
+                <button class="btn" :class="inputMode === 'text' ? 'btn-primary' : 'btn-outline'"
+                    @click="inputMode = 'text'">手动输入</button>
+                <button class="btn" :class="inputMode === 'csv' ? 'btn-primary' : 'btn-outline'"
+                    @click="inputMode = 'csv'">CSV文件上传</button>
+            </div>
+
+            <!-- 手动输入 -->
+            <div x-show="inputMode === 'text'">
+                <div class="form-group">
+                    <label class="form-label">域名列表（每行一个）</label>
+                    <textarea class="form-textarea" rows="8" x-model="domainText"
+                        placeholder="example.com&#10;another-site.org&#10;blog.example.net"></textarea>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">来源类型</label>
+                    <select class="form-select" x-model="sourceType">
+                        <option value="manual">手动录入</option>
+                        <option value="text">文本粘贴</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- CSV上传 -->
+            <div x-show="inputMode === 'csv'">
+                <div class="form-group">
+                    <label class="form-label">选择CSV文件（需包含 domain 列）</label>
+                    <input type="file" class="form-input" accept=".csv" @change="csvFile = $event.target.files[0]">
+                    <div style="margin-top:8px; font-size:12px; color:var(--text-muted);">
+                        不确定格式？<a href="/api/crawl-batches/csv-template" style="color:var(--primary);">下载CSV模板</a>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 强制重抓 -->
+            <div class="form-group" style="margin-top:8px;">
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input type="checkbox" x-model="forceRecrawl">
+                    <span>强制重抓（忽略历史已存在的域名）</span>
+                </label>
+                <div style="margin-top:4px; font-size:12px; color:var(--text-muted);">
+                    勾选后，已在 CrawlTask / 待审核 / 联系人 表里的域名也会重新创建抓取任务。
+                </div>
+            </div>
+
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showModal = false">取消</button>
+                <button class="btn btn-primary" @click="submitCreate()" :disabled="creating">
+                    <span x-show="!creating">创建</span>
+                    <span x-show="creating">创建中...</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 页面抓取日志弹窗 -->
+    <div class="modal-overlay" x-show="showPageLogModal" x-cloak @click.self="showPageLogModal = false">
+        <div class="modal" style="max-width:900px;">
+            <div class="modal-title">
+                页面抓取日志 — <span x-text="pageLogData?.domain"></span>
+            </div>
+            <div class="table-container" style="max-height:500px; overflow-y:auto;">
+                <table class="data-table" style="font-size:13px;">
+                    <thead>
+                        <tr>
+                            <th>URL</th>
+                            <th>状态码</th>
+                            <th>方式</th>
+                            <th>页面类型</th>
+                            <th>邮箱数</th>
+                            <th>拦截</th>
+                            <th>耗时</th>
+                            <th>备注</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <template x-for="p in (pageLogData?.pages || [])" :key="p.url + p.fetch_method">
+                            <tr :class="{'table-row-blocked': p.was_blocked}">
+                                <td style="max-width:350px; word-break:break-all;">
+                                    <a :href="p.url" target="_blank" rel="noopener"
+                                       style="color:var(--primary); text-decoration:none;"
+                                       x-text="p.url"></a>
+                                    <template x-if="p.final_url && p.final_url !== p.url">
+                                        <small class="text-muted" style="display:block; font-size:11px;">
+                                            → <a :href="p.final_url" target="_blank" rel="noopener"
+                                                 style="color:var(--text-muted); text-decoration:none;"
+                                                 x-text="p.final_url"></a>
+                                        </small>
+                                    </template>
+                                </td>
+                                <td>
+                                    <span :class="{
+                                        'text-success': p.http_status === 200 && !p.was_blocked,
+                                        'text-danger': p.was_blocked || (p.http_status && p.http_status >= 400),
+                                        'text-muted': !p.http_status
+                                    }" x-text="p.http_status || '-'"></span>
+                                </td>
+                                <td x-text="p.fetch_method"></td>
+                                <td x-text="p.page_type || '-'"></td>
+                                <td x-text="p.emails_found"></td>
+                                <td>
+                                    <template x-if="p.was_blocked">
+                                        <span class="badge badge-failed" :title="p.blocked_reason || ''"
+                                              style="font-size:11px; cursor:help;">拦截</span>
+                                    </template>
+                                    <template x-if="!p.was_blocked && !p.skipped_reason">
+                                        <span class="text-muted">-</span>
+                                    </template>
+                                </td>
+                                <td x-text="p.duration_ms ? (p.duration_ms + 'ms') : '-'"></td>
+                                <td>
+                                    <span class="text-muted" x-text="p.skipped_reason || p.blocked_reason || ''"></span>
+                                </td>
+                            </tr>
+                        </template>
+                    </tbody>
+                </table>
+            </div>
+            <template x-if="!pageLogData?.pages?.length">
+                <p class="text-muted" style="text-align:center; padding:24px 0;">暂无页面抓取记录</p>
+            </template>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showPageLogModal = false">关闭</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function crawlApp() {
+        return {
+            // State
+            batches: [],
+            total: 0,
+            page: 1,
+            perPage: 20,
+            stats: { totalBatches: 0, totalDomains: 0, completed: 0, emailsFound: 0 },
+            detailBatch: null,
+            // Task list state — split from detailBatch so the table only
+            // reloads on explicit user action (page/filter/refresh button)
+            // and the auto-poll only refreshes the cheap summary endpoint.
+            detailTasks: [],
+            tasksPage: 1,
+            tasksPerPage: 100,
+            tasksTotal: 0,
+            tasksStatusFilter: '',
+            tasksSearch: '',
+            showModal: false,
+            inputMode: 'text',
+            domainText: '',
+            csvFile: null,
+            sourceType: 'manual',
+            forceRecrawl: false,
+            creating: false,
+            pageLogData: null,
+            showPageLogModal: false,
+
+            get totalPages() {
+                return Math.max(1, Math.ceil(this.total / this.perPage));
+            },
+
+            get tasksTotalPages() {
+                return Math.max(1, Math.ceil(this.tasksTotal / this.tasksPerPage));
+            },
+
+            init() {
+                this.loadBatches();
+                this.loadGlobalStats();
+            },
+
+            async loadBatches() {
+                try {
+                    const resp = await fetch(`/api/crawl-batches/?page=${this.page}&per_page=${this.perPage}`);
+                    const data = await resp.json();
+                    this.batches = data.items || [];
+                    this.total = data.total || 0;
+                } catch (e) {
+                    console.error('加载批次失败:', e);
+                }
+            },
+
+            // Global stats — backend SQL aggregation across all batches.
+            // Replaced the old per-page reduce() that lied about totals
+            // (numbers changed when paging through the batch list).
+            async loadGlobalStats() {
+                try {
+                    const resp = await fetch('/api/crawl-batches/stats');
+                    if (!resp.ok) return;
+                    const data = await resp.json();
+                    this.stats.totalBatches = data.total_batches || 0;
+                    this.stats.totalDomains = data.total_domains || 0;
+                    this.stats.completed = data.completed_batches || 0;
+                    this.stats.emailsFound = data.total_emails || 0;
+                } catch (e) {
+                    console.error('加载统计失败:', e);
+                }
+            },
+
+            statusText(status) {
+                const map = {
+                    'pending': '待处理',
+                    'running': '运行中',
+                    'paused': '已暂停',
+                    'completed': '已完成',
+                    'failed': '失败',
+                    'blocked': '已阻断',
+                    'rate_limited': '被限流'
+                };
+                return map[status] || status || '';
+            },
+
+            formatTime(iso) {
+                if (!iso) return '-';
+                const d = new Date(iso);
+                return d.toLocaleString('zh-CN');
+            },
+
+            async submitCreate() {
+                this.creating = true;
+                try {
+                    let result = null;
+                    if (this.inputMode === 'csv' && this.csvFile) {
+                        const form = new FormData();
+                        form.append('file', this.csvFile);
+                        form.append('source_type', 'csv');
+                        form.append('force_recrawl', this.forceRecrawl ? 'true' : 'false');
+                        const resp = await fetch('/api/crawl-batches/upload-csv', { method: 'POST', body: form });
+                        if (!resp.ok) {
+                            const err = await resp.json();
+                            alert(err.detail || '创建失败');
+                            return;
+                        }
+                        result = await resp.json();
+                    } else {
+                        const domains = this.domainText
+                            .split('\n')
+                            .map(s => s.trim())
+                            .filter(s => s.length > 0);
+                        if (domains.length === 0) {
+                            alert('请输入至少一个域名');
+                            return;
+                        }
+                        const resp = await fetch('/api/crawl-batches/', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                domains,
+                                source_type: this.sourceType,
+                                force_recrawl: this.forceRecrawl,
+                            })
+                        });
+                        if (!resp.ok) {
+                            const err = await resp.json();
+                            alert(err.detail || '创建失败');
+                            return;
+                        }
+                        result = await resp.json();
+                    }
+                    if (result) {
+                        const parts = [`已导入 ${result.domain_count || 0} 个新域名`];
+                        if (result.skipped_existing) parts.push(`跳过已存在 ${result.skipped_existing} 个`);
+                        if (result.skipped_duplicate_input) parts.push(`跳过输入内重复 ${result.skipped_duplicate_input} 个`);
+                        if (result.skipped_blacklist) parts.push(`跳过黑名单 ${result.skipped_blacklist} 个`);
+                        alert(parts.join('，'));
+                    }
+                    // 成功后重置
+                    this.showModal = false;
+                    this.domainText = '';
+                    this.csvFile = null;
+                    this.forceRecrawl = false;
+                    this.loadBatches();
+                    this.loadGlobalStats();
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                } finally {
+                    this.creating = false;
+                }
+            },
+
+            async startBatch(id) {
+                try {
+                    const resp = await fetch(`/api/crawl-batches/${id}/start`, { method: 'POST' });
+                    if (!resp.ok) {
+                        const err = await resp.json();
+                        alert(err.detail || '启动失败');
+                        return;
+                    }
+                    // 延迟刷新让后台线程启动。Header stats track
+                    // completed_batches and total_emails, both of which can
+                    // shift after start (re-running a completed batch
+                    // resets the count; emails accumulate as the run
+                    // progresses), so refresh them alongside the list.
+                    setTimeout(() => { this.loadBatches(); this.loadGlobalStats(); }, 500);
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                }
+            },
+
+            async pauseBatch(id) {
+                if (!confirm('确认暂停？正在运行的域名会先跑完，未开始的会保留。')) return;
+                try {
+                    const resp = await fetch(`/api/crawl-batches/${id}/pause`, { method: 'POST' });
+                    const data = await resp.json();
+                    if (!resp.ok) { alert(data.detail || '暂停失败'); return; }
+                    alert(data.message);
+                    // Status flip happens after the in-flight workers finish, so poll a few times.
+                    setTimeout(() => { this.loadBatches(); this.refreshDetail(); this.loadGlobalStats(); }, 1000);
+                    setTimeout(() => { this.loadBatches(); this.refreshDetail(); this.loadGlobalStats(); }, 5000);
+                    setTimeout(() => { this.loadBatches(); this.refreshDetail(); this.loadGlobalStats(); }, 15000);
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                }
+            },
+
+            async viewDetail(id) {
+                try {
+                    const resp = await fetch(`/api/crawl-batches/${id}`);
+                    if (!resp.ok) {
+                        alert('获取详情失败');
+                        return;
+                    }
+                    this.detailBatch = await resp.json();
+                    // Reset task pagination state when opening a new batch.
+                    this.tasksPage = 1;
+                    this.tasksStatusFilter = '';
+                    this.tasksSearch = '';
+                    await this.loadTasks();
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                }
+            },
+
+            // Cheap summary refresh — used by auto-poll loops. Does NOT
+            // reload the task table; users explicitly hit "刷新列表" or
+            // change page/filter to re-fetch tasks.
+            async refreshDetail() {
+                if (!this.detailBatch) return;
+                try {
+                    const resp = await fetch(`/api/crawl-batches/${this.detailBatch.id}`);
+                    if (!resp.ok) return;
+                    this.detailBatch = await resp.json();
+                } catch (e) {
+                    // Non-fatal: poll cycle will retry.
+                    console.warn('refreshDetail failed:', e);
+                }
+            },
+
+            async loadTasks() {
+                if (!this.detailBatch) return;
+                const params = new URLSearchParams({
+                    page: this.tasksPage,
+                    per_page: this.tasksPerPage,
+                });
+                if (this.tasksStatusFilter) params.set('status', this.tasksStatusFilter);
+                if (this.tasksSearch && this.tasksSearch.trim()) {
+                    params.set('search', this.tasksSearch.trim());
+                }
+                try {
+                    const resp = await fetch(
+                        `/api/crawl-batches/${this.detailBatch.id}/tasks?${params}`
+                    );
+                    if (!resp.ok) {
+                        alert('加载任务列表失败');
+                        return;
+                    }
+                    const data = await resp.json();
+                    this.detailTasks = data.tasks || [];
+                    this.tasksTotal = data.total || 0;
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                }
+            },
+
+            async retryAllTasks(scope) {
+                if (!this.detailBatch) return;
+                const label = scope === 'all' ? '全部重新抓取' : '重试所有失败任务';
+                if (!confirm(`确定要${label}吗？这将清除相关的已抓取数据并重新开始。`)) return;
+                try {
+                    const resp = await fetch(`/api/crawl-batches/${this.detailBatch.id}/retry-all`, {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({ scope }),
+                    });
+                    const data = await resp.json();
+                    if (!resp.ok) { alert(data.detail || '操作失败'); return; }
+                    alert(data.message);
+                    // Immediate refresh covers both summary and the
+                    // currently-visible page of tasks so the user sees
+                    // the action's effect; subsequent polls only refresh
+                    // the cheap summary endpoint.
+                    this.refreshDetail();
+                    this.loadTasks();
+                    this.loadGlobalStats();
+                    setTimeout(() => { this.refreshDetail(); this.loadGlobalStats(); }, 2000);
+                    setTimeout(() => { this.refreshDetail(); this.loadGlobalStats(); }, 5000);
+                    setTimeout(() => { this.refreshDetail(); this.loadGlobalStats(); }, 10000);
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                }
+            },
+
+            async showPageLogs(taskId) {
+                if (!this.detailBatch) return;
+                try {
+                    const resp = await fetch(`/api/crawl-batches/${this.detailBatch.id}/tasks/${taskId}/pages`);
+                    const data = await resp.json();
+                    if (!resp.ok) { alert(data.detail || '加载失败'); return; }
+                    this.pageLogData = data;
+                    this.showPageLogModal = true;
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                }
+            },
+
+            async retryTask(taskId) {
+                if (!this.detailBatch) return;
+                try {
+                    const resp = await fetch(`/api/crawl-batches/${this.detailBatch.id}/tasks/${taskId}/retry`, { method: 'POST' });
+                    const data = await resp.json();
+                    if (!resp.ok) {
+                        alert(data.detail || '重试失败');
+                        return;
+                    }
+                    alert(data.message || '重试已启动');
+                    // Refresh the visible task page once for immediate
+                    // feedback, then keep polling summary only.
+                    this.refreshDetail();
+                    this.loadTasks();
+                    this.loadGlobalStats();
+                    setTimeout(() => { this.refreshDetail(); this.loadGlobalStats(); }, 1000);
+                    setTimeout(() => { this.refreshDetail(); this.loadGlobalStats(); }, 3000);
+                    setTimeout(() => { this.refreshDetail(); this.loadGlobalStats(); }, 8000);
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                }
+            },
+
+            async deleteBatch(id) {
+                if (!confirm('确认删除该批次及所有相关数据？')) return;
+                try {
+                    const resp = await fetch(`/api/crawl-batches/${id}`, { method: 'DELETE' });
+                    if (!resp.ok) {
+                        const err = await resp.json();
+                        alert(err.detail || '删除失败');
+                        return;
+                    }
+                    this.loadBatches();
+                    this.loadGlobalStats();
+                } catch (e) {
+                    alert('请求异常: ' + e.message);
+                }
+            }
+        };
+    }
+</script>
+{% endblock %}

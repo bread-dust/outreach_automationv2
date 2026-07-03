@@ -1,0 +1,352 @@
+{% extends "base.html" %}
+{% set active_page = "contacts" %}
+
+{% block title %}正式邮箱库 - 邮件外链系统{% endblock %}
+
+{% block content %}
+<div x-data="contactsApp()" x-init="init()">
+    <h1 style="margin-bottom: 1rem;">正式邮箱库</h1>
+
+    <!-- Stats -->
+    <div class="stats-row" style="display:flex; gap:1rem; margin-bottom:1.5rem; flex-wrap:wrap;">
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.total || 0"></div>
+            <div class="stat-label">总邮箱数</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.domain_total || 0"></div>
+            <div class="stat-label">总域名数</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats['未触达'] || 0"></div>
+            <div class="stat-label">未触达邮箱</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.unreached_domain_total || 0"></div>
+            <div class="stat-label">未触达域名</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.sent_email_total || 0"></div>
+            <div class="stat-label">已发送邮箱</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.sent_domain_total || 0"></div>
+            <div class="stat-label">已发送域名</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats['已回复'] || 0"></div>
+            <div class="stat-label">已回复邮箱</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.replied_domain_total || 0"></div>
+            <div class="stat-label">已回复域名</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats['直投'] || 0"></div>
+            <div class="stat-label">直投邮箱</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.direct_submit_domain_total || 0"></div>
+            <div class="stat-label">直投域名</div>
+        </div>
+    </div>
+
+    <!-- Toolbar -->
+    <div class="toolbar">
+        <input type="text" class="form-input" placeholder="搜索邮箱/域名/姓名..." x-model="search"
+            @keyup.enter="loadData()" style="flex:1; min-width:200px;">
+        <select class="form-select" x-model="statusFilter" @change="loadData()" style="width:120px;">
+            <option value="">全部状态</option>
+            <option value="未触达">未触达</option>
+            <option value="已发送">已发送</option>
+            <option value="已回复">已回复</option>
+            <option value="退信">退信</option>
+            <option value="无效">无效</option>
+            <option value="忽略">忽略</option>
+            <option value="直投">直投</option>
+        </select>
+        <input type="text" class="form-input" placeholder="标签筛选..." x-model="tagFilter"
+            @keyup.enter="loadData()" style="width:120px;">
+        <select class="form-select" x-model.number="perPage" @change="page=1; loadData()" style="width:100px;" title="每页行数">
+            <option value="20">20/页</option>
+            <option value="50">50/页</option>
+            <option value="100">100/页</option>
+            <option value="200">200/页</option>
+        </select>
+        <button @click="loadData()" class="btn btn-outline">搜索</button>
+        <div class="spacer"></div>
+        <button @click="openAdd()" class="btn btn-primary">手动添加</button>
+        <button @click="exportCSV()" class="btn btn-outline">导出CSV</button>
+        <button @click="bulkDelete()" class="btn btn-danger" :disabled="selectedIds.length === 0">
+            批量删除 (<span x-text="selectedIds.length"></span>)
+        </button>
+    </div>
+
+    <!-- Table -->
+    <div class="table-container">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th><input type="checkbox" @change="toggleAll($event)"></th>
+                    <th>邮箱</th>
+                    <th>域名</th>
+                    <th>姓名</th>
+                    <th>标签</th>
+                    <th>状态</th>
+                    <th>最后发送</th>
+                    <th>最后回复</th>
+                    <th>创建时间</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="item in items" :key="item.id">
+                    <tr>
+                        <td>
+                            <input type="checkbox" :value="item.id" :checked="selectedIds.includes(item.id)"
+                                @change="toggleSelect(item.id)">
+                        </td>
+                        <td x-text="item.email"></td>
+                        <td x-text="item.domain"></td>
+                        <td x-text="item.name || '-'"></td>
+                        <td x-text="item.tags || '-'"></td>
+                        <td>
+                            <span class="badge" :class="{
+                                      'badge-info': item.status === '未触达',
+                                      'badge-primary': item.status === '已发送',
+                                      'badge-success': item.status === '已回复',
+                                      'badge-warning': item.status === '退信',
+                                      'badge-danger': item.status === '无效',
+                                      'badge-muted': item.status === '忽略',
+                                      'badge-completed': item.status === '直投'
+                                  }" x-text="item.status">
+                            </span>
+                        </td>
+                        <td x-text="item.last_sent_at ? item.last_sent_at.slice(0,16).replace('T',' ') : '-'"></td>
+                        <td x-text="item.last_replied_at ? item.last_replied_at.slice(0,16).replace('T',' ') : '-'">
+                        </td>
+                        <td x-text="item.created_at ? item.created_at.slice(0,16).replace('T',' ') : ''"></td>
+                        <td style="white-space:nowrap;">
+                            <button class="btn btn-sm" @click="openEdit(item)">编辑</button>
+                            <button class="btn btn-sm btn-danger" @click="deleteOne(item.id)">删除</button>
+                        </td>
+                    </tr>
+                </template>
+                <tr x-show="items.length === 0">
+                    <td colspan="10" style="text-align:center; padding:2rem; color:#999;">暂无数据</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Pagination -->
+    <div class="pagination" x-show="totalPages > 1">
+        <button class="btn btn-sm" @click="page > 1 && (page--, loadData())" :disabled="page <= 1">上一页</button>
+        <span x-text="`第 ${page} / ${totalPages} 页 (共 ${total} 条)`"></span>
+        <button class="btn btn-sm" @click="page < totalPages && (page++, loadData())"
+            :disabled="page >= totalPages">下一页</button>
+    </div>
+
+    <!-- Add / Edit Modal -->
+    <div class="modal-overlay" x-show="modal" x-cloak @click.self="modal = false">
+        <div class="modal" style="width:500px">
+            <div class="modal-title" x-text="isEdit ? '编辑联系人' : '手动添加联系人'"></div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                <div class="form-group">
+                    <label class="form-label">邮箱 *</label>
+                    <input type="email" class="form-input" x-model="form.email" :disabled="isEdit">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">域名 *</label>
+                    <input type="text" class="form-input" x-model="form.domain">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">姓名</label>
+                    <input type="text" class="form-input" x-model="form.name">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">职位</label>
+                    <input type="text" class="form-input" x-model="form.position">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">标签 (逗号分隔)</label>
+                    <input type="text" class="form-input" x-model="form.tags" placeholder="例: blogger, tech">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">状态</label>
+                    <select class="form-select" x-model="form.status">
+                        <option value="未触达">未触达</option>
+                        <option value="已发送">已发送</option>
+                        <option value="已回复">已回复</option>
+                        <option value="退信">退信</option>
+                        <option value="无效">无效</option>
+                        <option value="忽略">忽略</option>
+                        <option value="直投">直投</option>
+                    </select>
+                </div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">备注</label>
+                <textarea class="form-textarea" x-model="form.notes" rows="3"></textarea>
+            </div>
+            <div x-show="formError" style="color:var(--danger); margin-top:8px; font-size:13px;" x-text="formError"></div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="modal = false">取消</button>
+                <button class="btn btn-primary" @click="saveForm()">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function contactsApp() {
+        return {
+            items: [],
+            stats: {},
+            search: '',
+            statusFilter: '',
+            tagFilter: '',
+            page: 1,
+            perPage: 20,
+            total: 0,
+            totalPages: 1,
+            selectedIds: [],
+            modal: false,
+            isEdit: false,
+            editId: null,
+            formError: '',
+            form: { email: '', domain: '', name: '', position: '', tags: '', notes: '', status: '未触达' },
+
+            async init() {
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            async loadData() {
+                const params = new URLSearchParams({ page: this.page, per_page: this.perPage });
+                if (this.search) params.set('search', this.search);
+                if (this.statusFilter) params.set('status', this.statusFilter);
+                if (this.tagFilter) params.set('tag', this.tagFilter);
+
+                const res = await fetch(`/api/contacts/?${params}`);
+                const data = await res.json();
+                this.items = data.items;
+                this.total = data.total;
+                this.totalPages = data.total_pages;
+                this.selectedIds = [];
+            },
+
+            async loadStats() {
+                const res = await fetch('/api/contacts/stats');
+                this.stats = await res.json();
+            },
+
+            openAdd() {
+                this.isEdit = false;
+                this.editId = null;
+                this.formError = '';
+                this.form = { email: '', domain: '', name: '', position: '', tags: '', notes: '', status: '未触达' };
+                this.modal = true;
+            },
+
+            openEdit(item) {
+                this.isEdit = true;
+                this.editId = item.id;
+                this.formError = '';
+                this.form = {
+                    email: item.email,
+                    domain: item.domain,
+                    name: item.name || '',
+                    position: item.position || '',
+                    tags: item.tags || '',
+                    notes: item.notes || '',
+                    status: item.status,
+                };
+                this.modal = true;
+            },
+
+            async saveForm() {
+                this.formError = '';
+                if (!this.form.email || !this.form.domain) {
+                    this.formError = '邮箱和域名为必填项';
+                    return;
+                }
+
+                let res;
+                if (this.isEdit) {
+                    res = await fetch(`/api/contacts/${this.editId}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(this.form),
+                    });
+                } else {
+                    res = await fetch('/api/contacts/', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(this.form),
+                    });
+                }
+
+                if (!res.ok) {
+                    const err = await res.json();
+                    this.formError = err.detail || '操作失败';
+                    return;
+                }
+
+                this.modal = false;
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            toggleAll(event) {
+                if (event.target.checked) {
+                    this.selectedIds = this.items.map(i => i.id);
+                } else {
+                    this.selectedIds = [];
+                }
+            },
+
+            toggleSelect(id) {
+                const idx = this.selectedIds.indexOf(id);
+                if (idx >= 0) {
+                    this.selectedIds.splice(idx, 1);
+                } else {
+                    this.selectedIds.push(id);
+                }
+            },
+
+            async bulkDelete() {
+                if (this.selectedIds.length === 0) return;
+                if (!confirm(`确定删除选中的 ${this.selectedIds.length} 条联系人?`)) return;
+                const res = await fetch('/api/contacts/bulk-delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ids: this.selectedIds }),
+                });
+                const data = await res.json();
+                alert(`已删除 ${data.deleted} 条联系人`);
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            async deleteOne(id) {
+                if (!confirm('确定删除该联系人?')) return;
+                await fetch(`/api/contacts/${id}`, { method: 'DELETE' });
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            exportCSV() {
+                const params = new URLSearchParams();
+                if (this.statusFilter) params.set('status', this.statusFilter);
+                if (this.tagFilter) params.set('tag', this.tagFilter);
+                if (this.search) params.set('search', this.search);
+                window.location.href = `/api/contacts/export?${params}`;
+            },
+
+        };
+    }
+</script>
+{% endblock %}

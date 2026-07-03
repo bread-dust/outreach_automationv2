@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% set active_page = "senders" %}
+{% block title %}发件邮箱{% endblock %}
+{% block content %}
+<div x-data="senderPage()" x-init="load()">
+  <div class="toolbar"><h2>发件邮箱管理</h2><div class="spacer"></div><button class="btn btn-primary" @click="openAdd()">+ 新增发件邮箱</button></div>
+  <div class="card">
+    <table class="data-table">
+      <thead><tr><th>邮箱</th><th>名称</th><th>认证</th><th>连接</th><th>窗口</th><th>限制</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
+        <template x-if="senders.length===0"><tr><td colspan="8" style="text-align:center;padding:32px;color:var(--text-muted);">暂无数据</td></tr></template>
+        <template x-for="s in senders" :key="s.id">
+          <tr>
+            <td><div x-text="s.email"></div><div x-show="s.oauth_account_email && s.oauth_account_email!==s.email" style="font-size:12px;color:var(--text-muted);" x-text="'Graph: '+s.oauth_account_email"></div></td>
+            <td x-text="s.display_name||'-'"></td>
+            <td><span class="badge" :class="s.auth_method==='microsoft_graph'?'badge-info':'badge-completed'" x-text="s.auth_method==='microsoft_graph'?'OAuth2 / Graph':'密码 / SMTP'"></span></td>
+            <td>
+              <template x-if="s.auth_method==='microsoft_graph'"><span class="badge" :class="s.oauth_connected?'badge-completed':'badge-warning'" x-text="s.oauth_connected?'已连接':'未连接'"></span></template>
+              <template x-if="s.auth_method!=='microsoft_graph'"><span style="font-size:12px;color:var(--text-muted);" x-text="s.smtp_host+':'+s.smtp_port"></span></template>
+            </td>
+            <td><div style="font-size:12px;" x-text="(s.send_window_start||'09:00')+'-'+(s.send_window_end||'17:00')"></div><div style="font-size:11px;color:var(--text-muted);" x-text="'周 '+formatWeekdays(s.send_weekdays||'1,2,3,4,5')"></div></td>
+            <td style="font-size:12px;" x-text="(s.hourly_limit||20)+'/h, '+(s.min_gap_seconds||60)+'s'"></td>
+            <td><span class="badge" :class="s.is_active?'badge-completed':'badge-stopped'" x-text="s.is_active?'启用':'停用'"></span></td>
+            <td class="actions">
+              <button class="btn btn-outline btn-sm" @click="openEdit(s)">编辑</button>
+              <button class="btn btn-outline btn-sm" @click="openProfile(s)">配置</button>
+              <button class="btn btn-outline btn-sm" @click="doPreflight(s.id)">预检</button>
+              <button class="btn btn-outline btn-sm" @click="openTestSend(s)">测试</button>
+              <template x-if="s.auth_method==='microsoft_graph'"><button class="btn btn-outline btn-sm" @click="openOauth(s)" x-text="s.oauth_connected?'重连':'连接 OAuth'"></button></template>
+              <template x-if="s.auth_method==='microsoft_graph' && s.oauth_connected"><button class="btn btn-outline btn-sm" @click="disconnectOauth(s)">断开</button></template>
+              <button class="btn btn-outline btn-sm" @click="doToggle(s.id)" x-text="s.is_active?'停用':'启用'"></button>
+              <button class="btn btn-danger btn-sm" @click="doDelete(s.id,s.email)">删除</button>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="modal-overlay" x-show="showModal" x-cloak @click.self="showModal=false">
+    <div class="modal" style="width:700px;">
+      <div class="modal-title" x-text="editingId?'编辑发件邮箱':'新增发件邮箱'"></div>
+      <div class="form-group"><label class="form-label">邮箱地址</label><input class="form-input" type="email" x-model="form.email" :disabled="!!editingId"></div>
+      <div class="form-group"><label class="form-label">显示名称</label><input class="form-input" x-model="form.display_name"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+        <div class="form-group"><label class="form-label">认证方式</label><select class="form-select" x-model="form.auth_method" @change="onAuthMethodChange()"><option value="password">密码 / SMTP / IMAP</option><option value="microsoft_graph">OAuth2 / Microsoft Graph</option></select></div>
+        <div class="form-group" x-show="form.auth_method==='password'"><label class="form-label">服务预设</label><select class="form-select" x-model="form.provider" @change="applyProviderPreset()"><option value="gmail">Gmail</option><option value="outlook">Outlook</option><option value="microsoft365">Microsoft 365</option><option value="custom">自定义</option></select></div>
+      </div>
+      <template x-if="form.auth_method==='password'">
+        <div>
+          <div class="form-group"><label class="form-label" x-text="editingId?'密码（留空不改）':'密码 / App Password'"></label><input class="form-input" type="password" x-model="form.app_password"></div>
+          <div style="display:grid;grid-template-columns:1fr 120px;gap:12px;"><div class="form-group"><label class="form-label">SMTP</label><input class="form-input" x-model="form.smtp_host"></div><div class="form-group"><label class="form-label">端口</label><input class="form-input" type="number" x-model.number="form.smtp_port"></div></div>
+          <div style="display:grid;grid-template-columns:1fr 120px;gap:12px;"><div class="form-group"><label class="form-label">IMAP</label><input class="form-input" x-model="form.imap_host"></div><div class="form-group"><label class="form-label">端口</label><input class="form-input" type="number" x-model.number="form.imap_port"></div></div>
+        </div>
+      </template>
+      <template x-if="form.auth_method==='microsoft_graph'">
+        <div>
+          <div class="form-group"><label class="form-label">Tenant ID</label><input class="form-input" x-model="form.oauth_tenant_id"></div>
+          <div class="form-group"><label class="form-label">Client ID</label><input class="form-input" x-model="form.oauth_client_id"></div>
+          <div class="form-group"><label class="form-label">Scope</label><input class="form-input" x-model="form.oauth_scope"></div>
+        </div>
+      </template>
+      <div class="form-group"><label class="form-label">默认签名</label><textarea class="form-textarea" rows="4" x-model="form.signature"></textarea></div>
+      <div class="modal-actions"><button class="btn btn-outline" @click="showModal=false">取消</button><button class="btn btn-primary" @click="save()" :disabled="saving">保存</button></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" x-show="showProfileModal" x-cloak @click.self="showProfileModal=false">
+    <div class="modal" style="width:620px;">
+      <div class="modal-title">发送配置 - <span x-text="profileEmail"></span></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;"><div class="form-group"><label class="form-label">每小时上限</label><input class="form-input" type="number" x-model.number="profile.hourly_limit"></div><div class="form-group"><label class="form-label">最小间隔</label><input class="form-input" type="number" x-model.number="profile.min_gap_seconds"></div><div class="form-group"><label class="form-label">同域冷却(分)</label><input class="form-input" type="number" x-model.number="profile.same_domain_cooldown_minutes"></div></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div class="form-group"><label class="form-label">抖动最小</label><input class="form-input" type="number" x-model.number="profile.jitter_seconds_min"></div><div class="form-group"><label class="form-label">抖动最大</label><input class="form-input" type="number" x-model.number="profile.jitter_seconds_max"></div></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div class="form-group"><label class="form-label">开始时间</label><input class="form-input" type="time" x-model="profile.send_window_start"></div><div class="form-group"><label class="form-label">结束时间</label><input class="form-input" type="time" x-model="profile.send_window_end"></div></div>
+      <div class="form-group"><label class="form-label">发送日</label><div style="display:flex;gap:10px;flex-wrap:wrap;"><template x-for="d in weekdayOptions" :key="d.value"><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" :value="d.value" x-model="profileWeekdays"><span x-text="d.label"></span></label></template></div></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;"><div class="form-group"><label class="form-label">熔断窗口</label><input class="form-input" type="number" x-model.number="profile.breaker_window_size"></div><div class="form-group"><label class="form-label">退信阈值(%)</label><input class="form-input" type="number" x-model.number="profile.breaker_bounce_pct"></div><div class="form-group"><label class="form-label">失败阈值(%)</label><input class="form-input" type="number" x-model.number="profile.breaker_failure_pct"></div></div>
+      <div class="modal-actions"><button class="btn btn-outline" @click="showProfileModal=false">取消</button><button class="btn btn-primary" @click="saveProfile()" :disabled="saving">保存</button></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" x-show="showTestSendModal" x-cloak @click.self="showTestSendModal=false">
+    <div class="modal" style="width:560px;">
+      <div class="modal-title">测试发送 - <span x-text="testSendEmail"></span></div>
+      <div class="form-group"><label class="form-label">收件人</label><input class="form-input" type="email" x-model="testSendForm.to_email"></div>
+      <div class="form-group"><label class="form-label">主题</label><input class="form-input" x-model="testSendForm.subject"></div>
+      <div class="form-group"><label class="form-label">正文 HTML</label><textarea class="form-textarea" rows="6" x-model="testSendForm.body_html"></textarea></div>
+      <div class="modal-actions"><button class="btn btn-outline" @click="showTestSendModal=false">取消</button><button class="btn btn-primary" @click="doTestSend()" :disabled="testing">发送</button></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" x-show="showPreflightModal" x-cloak @click.self="showPreflightModal=false">
+    <div class="modal" style="width:600px;">
+      <div class="modal-title">预检报告</div>
+      <div style="margin-bottom:12px;"><span class="badge" :class="preflightStatus==='passed'?'badge-completed':preflightStatus==='warning'?'badge-warning':'badge-danger'" x-text="preflightStatus"></span></div>
+      <table class="data-table"><thead><tr><th>检查项</th><th>结果</th><th>详情</th></tr></thead><tbody><template x-for="c in preflightChecks" :key="c.name"><tr><td x-text="c.name"></td><td><span class="badge" :class="c.ok?'badge-completed':'badge-danger'" x-text="c.ok?'通过':'失败'"></span></td><td x-text="c.message"></td></tr></template></tbody></table>
+      <div class="modal-actions"><button class="btn btn-outline" @click="showPreflightModal=false">关闭</button></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" x-show="showOauthModal" x-cloak @click.self="showOauthModal=false">
+    <div class="modal" style="width:560px;">
+      <div class="modal-title">Microsoft OAuth 授权</div>
+      <div style="font-size:13px;margin-bottom:12px;">发件邮箱：<span x-text="oauthSenderEmail"></span></div>
+      <template x-if="!oauthState.device_code"><div class="modal-actions" style="justify-content:flex-start;"><button class="btn btn-primary" @click="startOauth()" :disabled="testing">开始授权</button></div></template>
+      <template x-if="oauthState.device_code"><div><div class="form-group"><label class="form-label">访问地址</label><input class="form-input" :value="oauthState.verification_uri_complete || oauthState.verification_uri" readonly></div><div class="form-group"><label class="form-label">用户代码</label><input class="form-input" :value="oauthState.user_code" readonly></div><div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;" x-text="oauthState.message||''"></div><div class="modal-actions" style="justify-content:flex-start;"><button class="btn btn-outline" @click="openVerificationPage()">打开验证页</button><button class="btn btn-primary" @click="pollOauth()" :disabled="testing">我已授权，检查结果</button></div></div></template>
+      <div class="modal-actions"><button class="btn btn-outline" @click="showOauthModal=false">关闭</button></div>
+    </div>
+  </div>
+</div>
+
+<script>
+function senderPage(){return{senders:[],saving:false,testing:false,editingId:null,showModal:false,showProfileModal:false,showTestSendModal:false,showPreflightModal:false,showOauthModal:false,profileId:null,profileEmail:'',testSendId:null,testSendEmail:'',oauthSenderId:null,oauthSenderEmail:'',preflightStatus:'',preflightChecks:[],oauthState:{},weekdayOptions:[{value:'1',label:'周一'},{value:'2',label:'周二'},{value:'3',label:'周三'},{value:'4',label:'周四'},{value:'5',label:'周五'},{value:'6',label:'周六'},{value:'7',label:'周日'}],providerPresets:{gmail:{smtp_host:'smtp.gmail.com',smtp_port:587,imap_host:'imap.gmail.com',imap_port:993},outlook:{smtp_host:'smtp-mail.outlook.com',smtp_port:587,imap_host:'outlook.office365.com',imap_port:993},microsoft365:{smtp_host:'smtp.office365.com',smtp_port:587,imap_host:'outlook.office365.com',imap_port:993}},form:{},profile:{},profileWeekdays:[],testSendForm:{to_email:'',subject:'Test email',body_html:'<p>This is a test email.</p>'},resetForm(){this.form={provider:'gmail',email:'',display_name:'',auth_method:'password',app_password:'',smtp_host:'smtp.gmail.com',smtp_port:587,imap_host:'imap.gmail.com',imap_port:993,signature:'',oauth_tenant_id:'common',oauth_client_id:'',oauth_scope:'offline_access openid profile User.Read Mail.Send Mail.Read'};},async load(){try{this.senders=await apiCall('/api/senders/?_t='+Date.now());}catch(e){toast('加载失败: '+e.message,'error');}},inferProvider(s){const smtp=(s.smtp_host||'').toLowerCase();if(smtp==='smtp.gmail.com')return'gmail';if(smtp==='smtp-mail.outlook.com')return'outlook';if(smtp==='smtp.office365.com')return'microsoft365';return'custom';},onAuthMethodChange(){if(this.form.auth_method==='password')this.applyProviderPreset();},applyProviderPreset(){if(this.form.provider==='custom')return;const p=this.providerPresets[this.form.provider];if(!p)return;this.form.smtp_host=p.smtp_host;this.form.smtp_port=p.smtp_port;this.form.imap_host=p.imap_host;this.form.imap_port=p.imap_port;},openAdd(){this.editingId=null;this.resetForm();this.showModal=true;},openEdit(s){this.editingId=s.id;this.form={provider:this.inferProvider(s),email:s.email,display_name:s.display_name||'',auth_method:s.auth_method||'password',app_password:'',smtp_host:s.smtp_host,smtp_port:s.smtp_port,imap_host:s.imap_host,imap_port:s.imap_port,signature:s.default_signature||'',oauth_tenant_id:s.oauth_tenant_id||'common',oauth_client_id:s.oauth_client_id||'',oauth_scope:s.oauth_scope||'offline_access openid profile User.Read Mail.Send Mail.Read'};this.showModal=true;},async save(){this.saving=true;try{const payload={email:this.form.email,display_name:this.form.display_name,auth_method:this.form.auth_method,smtp_host:this.form.smtp_host,smtp_port:this.form.smtp_port,imap_host:this.form.imap_host,imap_port:this.form.imap_port,oauth_provider:this.form.auth_method==='microsoft_graph'?'microsoft_graph':null,oauth_tenant_id:this.form.auth_method==='microsoft_graph'?this.form.oauth_tenant_id:null,oauth_client_id:this.form.auth_method==='microsoft_graph'?this.form.oauth_client_id:null,oauth_scope:this.form.auth_method==='microsoft_graph'?this.form.oauth_scope:null};if(this.editingId){payload.default_signature=this.form.signature||null;if(this.form.app_password)payload.app_password=this.form.app_password;await apiCall('/api/senders/'+this.editingId,'PUT',payload);toast('更新成功','success');}else{payload.signature=this.form.signature||null;if(this.form.auth_method==='password'){if(!this.form.email||!this.form.app_password){toast('密码模式必须填写邮箱和密码','error');this.saving=false;return;}payload.app_password=this.form.app_password;}else if(!this.form.oauth_client_id){toast('Graph 模式必须填写 Client ID','error');this.saving=false;return;}await apiCall('/api/senders/','POST',payload);toast('创建成功','success');}this.showModal=false;await this.load();}catch(e){toast(e.message,'error');}finally{this.saving=false;}},openProfile(s){this.profileId=s.id;this.profileEmail=s.email;this.profile={hourly_limit:s.hourly_limit||20,min_gap_seconds:s.min_gap_seconds||60,jitter_seconds_min:s.jitter_seconds_min||5,jitter_seconds_max:s.jitter_seconds_max||30,send_window_start:s.send_window_start||'09:00',send_window_end:s.send_window_end||'17:00',same_domain_cooldown_minutes:s.same_domain_cooldown_minutes||60,breaker_window_size:s.breaker_window_size||100,breaker_bounce_pct:Math.round((s.breaker_bounce_threshold||0.05)*100),breaker_failure_pct:Math.round((s.breaker_failure_threshold||0.10)*100)};this.profileWeekdays=(s.send_weekdays||'1,2,3,4,5').split(',').map(v=>v.trim());this.showProfileModal=true;},async saveProfile(){this.saving=true;try{await apiCall('/api/senders/'+this.profileId,'PUT',{hourly_limit:this.profile.hourly_limit,min_gap_seconds:this.profile.min_gap_seconds,jitter_seconds_min:this.profile.jitter_seconds_min,jitter_seconds_max:this.profile.jitter_seconds_max,send_window_start:this.profile.send_window_start,send_window_end:this.profile.send_window_end,send_weekdays:[...this.profileWeekdays].sort().join(','),same_domain_cooldown_minutes:this.profile.same_domain_cooldown_minutes,breaker_window_size:this.profile.breaker_window_size,breaker_bounce_threshold:this.profile.breaker_bounce_pct/100,breaker_failure_threshold:this.profile.breaker_failure_pct/100});toast('配置已保存','success');this.showProfileModal=false;await this.load();}catch(e){toast(e.message,'error');}finally{this.saving=false;}},openTestSend(s){this.testSendId=s.id;this.testSendEmail=s.email;this.testSendForm={to_email:'',subject:'Test email',body_html:'<p>This is a test email.</p>'};this.showTestSendModal=true;},async doTestSend(){if(!this.testSendForm.to_email){toast('请填写收件人','error');return;}this.testing=true;try{const r=await apiCall('/api/senders/'+this.testSendId+'/test-send','POST',this.testSendForm);toast(r.success?'测试发送成功':'测试发送失败: '+(r.error||'unknown'),r.success?'success':'error');if(r.success)this.showTestSendModal=false;}catch(e){toast(e.message,'error');}finally{this.testing=false;}},async doPreflight(id){this.testing=true;try{const r=await apiCall('/api/senders/'+id+'/preflight','POST');this.preflightStatus=r.status;this.preflightChecks=r.checks||[];this.showPreflightModal=true;}catch(e){toast(e.message,'error');}finally{this.testing=false;}},openOauth(s){this.oauthSenderId=s.id;this.oauthSenderEmail=s.email;this.oauthState={};this.showOauthModal=true;},async startOauth(){this.testing=true;try{this.oauthState=await apiCall('/api/senders/'+this.oauthSenderId+'/oauth/device-start','POST');}catch(e){toast(e.message,'error');}finally{this.testing=false;}},async pollOauth(){if(!this.oauthState.device_code)return;this.testing=true;try{const r=await apiCall('/api/senders/'+this.oauthSenderId+'/oauth/device-poll','POST',{device_code:this.oauthState.device_code});if(r.status==='pending'){toast('授权未完成，请稍后再试','warning');return;}if(r.status==='connected'){toast('OAuth 连接成功','success');this.showOauthModal=false;await this.load();return;}toast(r.message||'OAuth 连接失败','error');}catch(e){toast(e.message,'error');}finally{this.testing=false;}},openVerificationPage(){const url=this.oauthState.verification_uri_complete||this.oauthState.verification_uri;if(url)window.open(url,'_blank');},async disconnectOauth(s){if(!confirmAction('确定断开该发件箱的 Graph 授权吗？'))return;try{await apiCall('/api/senders/'+s.id+'/oauth/disconnect','POST');toast('已断开 OAuth','success');await this.load();}catch(e){toast(e.message,'error');}},async doToggle(id){try{await apiCall('/api/senders/'+id+'/toggle','POST');await this.load();}catch(e){toast(e.message,'error');}},async doDelete(id,email){if(!confirmAction('确定删除发件邮箱 '+email+' 吗？'))return;try{await apiCall('/api/senders/'+id,'DELETE');toast('删除成功','success');await this.load();}catch(e){toast(e.message,'error');}},formatWeekdays(v){const map={'1':'一','2':'二','3':'三','4':'四','5':'五','6':'六','7':'日'};return v.split(',').map(x=>map[x.trim()]||x).join(',');}}}
+</script>
+{% endblock %}

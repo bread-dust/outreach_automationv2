@@ -1,0 +1,988 @@
+{% extends "base.html" %}
+{% set active_page = "plans" %}
+{% block title %}邮件计划 - 邮件外链系统{% endblock %}
+{% block content %}
+<div x-data="plansPage()" x-init="load()">
+    <div class="card-header" style="margin-bottom:16px">
+        <h2>邮件计划</h2>
+        <button class="btn btn-primary" @click="openCreate()">+ 新建计划</button>
+    </div>
+
+    <!-- Stats -->
+    <div class="stats-row">
+        <template
+            x-for="[label, key] in [['草稿','draft'],['生成中','generating'],['待审核','reviewing'],['运行中','running'],['已暂停','paused'],['已完成','done'],['已停止','stopped'],['已归档','archived']]"
+            :key="key">
+            <div class="stat-card">
+                <div class="stat-value" x-text="statusCounts[key]||0"></div>
+                <div class="stat-label" x-text="label"></div>
+            </div>
+        </template>
+    </div>
+
+    <!-- Plans Table -->
+    <div class="card">
+        <div class="toolbar">
+            <select class="form-select" style="width:160px" x-model="statusFilter" @change="load()">
+                <option value="">全部状态</option>
+                <option value="草稿">草稿</option>
+                <option value="生成中">生成中</option>
+                <option value="待审核">待审核</option>
+                <option value="运行中">运行中</option>
+                <option value="已暂停">已暂停</option>
+                <option value="已停止">已停止</option>
+                <option value="已完成">已完成</option>
+                <option value="异常">异常</option>
+            </select>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted)">
+                <input type="checkbox" x-model="includeArchived" @change="if(!includeArchived) archivedOnly=false; load()">
+                显示已归档
+            </label>
+            <label x-show="includeArchived"
+                style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted)">
+                <input type="checkbox" x-model="archivedOnly" @change="load()">
+                只看已归档
+            </label>
+        </div>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>名称</th>
+                    <th>类型</th>
+                    <th>站点</th>
+                    <th>发件邮箱</th>
+                    <th>预检</th>
+                    <th>状态</th>
+                    <th>进度</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="p in plans" :key="p.id">
+                    <tr>
+                        <td x-text="p.id"></td>
+                        <td><a href="#" @click.prevent="showDetail(p.id)" x-text="p.name"
+                                style="color:var(--primary)"></a></td>
+                        <td>
+                            <span class="badge"
+                                :class="p.template_type==='ai_outreach' ? 'badge-info' : 'badge-secondary'"
+                                x-text="p.template_type==='ai_outreach' ? 'AI' : '静态'"></span>
+                        </td>
+                        <td x-text="p.site_name||'-'"></td>
+                        <td x-text="p.sender_email||'-'"></td>
+                        <td>
+                            <span class="badge" x-show="p.preflight_status"
+                                :class="p.preflight_status==='passed' ? 'badge-success' : 'badge-danger'"
+                                x-text="p.preflight_status==='passed' ? '通过' : '未通过'"></span>
+                            <span x-show="!p.preflight_status" style="color:var(--text-muted);font-size:12px">-</span>
+                        </td>
+                        <td>
+                            <span class="badge" :class="badgeClass(p.status)" x-text="p.status"></span>
+                            <span class="badge badge-secondary" x-show="p.is_archived" style="margin-left:4px">已归档</span>
+                        </td>
+                        <td x-text="p.sent_count + '/' + p.total_recipients"></td>
+                        <td class="actions">
+                            <template x-if="p.is_archived">
+                                <span>
+                                    <button class="btn btn-sm btn-outline" @click="unarchivePlan(p.id)">取消归档</button>
+                                    <button class="btn btn-sm btn-danger" @click="removePlan(p.id)">删除</button>
+                                </span>
+                            </template>
+                            <!-- Static plan: 草稿 actions -->
+                            <template x-if="!p.is_archived && p.template_type!=='ai_outreach' && p.status==='草稿'">
+                                <span>
+                                    <button class="btn btn-sm btn-outline" @click="doPreflight(p.id)">预检</button>
+                                    <button class="btn btn-sm btn-success"
+                                        @click="controlPlan(p.id,'start')">启动</button>
+                                    <button class="btn btn-sm btn-outline" @click="archivePlan(p.id)">归档</button>
+                                    <button class="btn btn-sm btn-danger" @click="removePlan(p.id)">删除</button>
+                                </span>
+                            </template>
+                            <!-- AI plan: 草稿 actions -->
+                            <template x-if="!p.is_archived && p.template_type==='ai_outreach' && p.status==='草稿'">
+                                <span>
+                                    <a class="btn btn-sm btn-primary" :href="'/ai-drafts?plan_id='+p.id">生成草稿</a>
+                                    <button class="btn btn-sm btn-outline" @click="archivePlan(p.id)">归档</button>
+                                    <button class="btn btn-sm btn-danger" @click="removePlan(p.id)">删除</button>
+                                </span>
+                            </template>
+                            <!-- AI plan: 生成中 -->
+                            <template x-if="!p.is_archived && p.template_type==='ai_outreach' && p.status==='生成中'">
+                                <span>
+                                    <a class="btn btn-sm btn-info" :href="'/ai-drafts?plan_id='+p.id">查看进度</a>
+                                    <button class="btn btn-sm btn-danger" @click="controlPlan(p.id,'stop')">停止</button>
+                                </span>
+                            </template>
+                            <!-- AI plan: 待审核 -->
+                            <template x-if="!p.is_archived && p.template_type==='ai_outreach' && p.status==='待审核'">
+                                <span>
+                                    <a class="btn btn-sm btn-warning" :href="'/ai-drafts?plan_id='+p.id">审核草稿</a>
+                                    <button class="btn btn-sm btn-outline" @click="doPreflight(p.id)">预检</button>
+                                    <button class="btn btn-sm btn-success"
+                                        @click="controlPlan(p.id,'start')">启动发送</button>
+                                    <button class="btn btn-sm btn-outline" @click="archivePlan(p.id)">归档</button>
+                                    <button class="btn btn-sm btn-danger" @click="controlPlan(p.id,'stop')">停止</button>
+                                </span>
+                            </template>
+                            <!-- Common: 运行中 -->
+                            <template x-if="!p.is_archived && p.status==='运行中'">
+                                <span>
+                                    <button class="btn btn-sm btn-outline"
+                                        @click="showDeliveryPreview(p.id)">排程</button>
+                                    <button class="btn btn-sm btn-warning"
+                                        @click="controlPlan(p.id,'pause')">暂停</button>
+                                    <button class="btn btn-sm btn-danger" @click="controlPlan(p.id,'stop')">停止</button>
+                                </span>
+                            </template>
+                            <!-- Common: 已暂停 -->
+                            <template x-if="!p.is_archived && p.status==='已暂停'">
+                                <span>
+                                    <button class="btn btn-sm btn-outline"
+                                        @click="showDeliveryPreview(p.id)">排程</button>
+                                    <button class="btn btn-sm btn-outline" @click="resetPlanToDraft(p.id)">回到草稿</button>
+                                    <button class="btn btn-sm btn-success"
+                                        @click="controlPlan(p.id,'resume')">恢复</button>
+                                    <button class="btn btn-sm btn-danger" @click="controlPlan(p.id,'stop')">停止</button>
+                                    <button class="btn btn-sm btn-outline" @click="archivePlan(p.id)">归档</button>
+                                    <button class="btn btn-sm btn-danger" @click="removePlan(p.id)">删除</button>
+                                </span>
+                            </template>
+                            <template x-if="!p.is_archived && ['已停止','已完成','异常'].includes(p.status)">
+                                <span>
+                                    <button class="btn btn-sm btn-outline" @click="resetPlanToDraft(p.id)">回到草稿</button>
+                                    <button class="btn btn-sm btn-outline" @click="archivePlan(p.id)">归档</button>
+                                    <button class="btn btn-sm btn-danger" @click="removePlan(p.id)">删除</button>
+                                </span>
+                            </template>
+                        </td>
+                    </tr>
+                </template>
+            </tbody>
+        </table>
+        <div class="empty-state" x-show="plans.length===0">
+            <p>暂无计划</p>
+        </div>
+    </div>
+
+    <!-- Detail Modal -->
+    <div class="modal-overlay" x-show="showDetailModal" x-cloak @click.self="showDetailModal=false">
+        <div class="modal" style="width:850px">
+            <div class="modal-title">
+                计划详情 - <span x-text="detail.name"></span>
+                <span class="badge" :class="detail.template_type==='ai_outreach' ? 'badge-info' : 'badge-secondary'"
+                    x-text="detail.template_type==='ai_outreach' ? 'AI模板' : '静态模板'"
+                    style="margin-left:8px;font-size:12px"></span>
+            </div>
+
+            <!-- Circuit breaker alert -->
+            <template x-if="detail.last_paused_reason">
+                <div
+                    style="margin-bottom:12px;padding:10px;background:#fff3cd;border:1px solid #ffc107;border-radius:6px;font-size:13px">
+                    <strong>熔断暂停:</strong> <span x-text="detail.last_paused_reason"></span>
+                </div>
+            </template>
+
+            <!-- Preflight status -->
+            <template x-if="detail.preflight_status">
+                <div style="margin-bottom:12px;padding:8px 12px;border-radius:6px;font-size:13px"
+                    :style="detail.preflight_status==='passed' ? 'background:#d4edda;border:1px solid #28a745' : 'background:#f8d7da;border:1px solid #dc3545'">
+                    预检状态: <strong x-text="detail.preflight_status==='passed' ? '已通过' : '未通过'"></strong>
+                </div>
+            </template>
+
+            <div class="stats-row" style="margin-bottom:12px">
+                <div class="stat-card">
+                    <div class="stat-value" x-text="detail.total_recipients||0"></div>
+                    <div class="stat-label">总目标</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" x-text="detail.sent_count||0"></div>
+                    <div class="stat-label">已发送</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" x-text="detailStats.approved||0"></div>
+                    <div class="stat-label">已审批</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" x-text="detailStats.replied||0"></div>
+                    <div class="stat-label">已回复</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" x-text="detailStats.bounced||0"></div>
+                    <div class="stat-label">退信</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" x-text="detailStats.failed||0"></div>
+                    <div class="stat-label">失败</div>
+                </div>
+            </div>
+
+            <!-- AI plan draft review stats -->
+            <template x-if="detail.template_type==='ai_outreach' && detail.draft_stats">
+                <div style="margin-bottom:12px;padding:10px;background:var(--bg-secondary);border-radius:6px">
+                    <div style="font-weight:600;margin-bottom:6px">AI草稿状态</div>
+                    <div class="stats-row">
+                        <template
+                            x-for="[label, key] in [['待生成','待生成'],['待审核','已生成待审核'],['已修改','已人工修改'],['已批准','已批准待发送'],['已发送','已发送'],['已废弃','已废弃']]"
+                            :key="key">
+                            <div class="stat-card" style="min-width:60px">
+                                <div class="stat-value" x-text="(detail.draft_stats||{})[key]||0"></div>
+                                <div class="stat-label" x-text="label" style="font-size:11px"></div>
+                            </div>
+                        </template>
+                    </div>
+                    <a :href="'/ai-drafts?plan_id='+detail.id" class="btn btn-sm btn-primary"
+                        style="margin-top:6px">查看/审核草稿</a>
+                </div>
+            </template>
+
+            <table class="data-table" style="font-size:12px">
+                <thead>
+                    <tr>
+                        <th>联系人</th>
+                        <th>邮箱</th>
+                        <th>状态</th>
+                        <th>排程时间</th>
+                        <th>发送时间</th>
+                        <th>回复时间</th>
+                        <th>错误</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="r in detailRecipients" :key="r.id">
+                        <tr>
+                            <td x-text="r.contact_name||'-'"></td>
+                            <td x-text="r.contact_email"></td>
+                            <td>
+                                <span class="badge" :class="badgeClass(r.status)" x-text="r.status"></span>
+                                <span x-show="r.failure_category" style="font-size:10px;color:var(--text-muted)"
+                                    x-text="'('+r.failure_category+')'"></span>
+                            </td>
+                            <td x-text="formatDT(r.scheduled_at)"></td>
+                            <td x-text="formatDT(r.sent_at)"></td>
+                            <td x-text="formatDT(r.replied_at)"></td>
+                            <td style="max-width:150px;overflow:hidden;text-overflow:ellipsis"
+                                x-text="(r.error_message||'').substring(0,40)"></td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+            <div style="margin-top:12px;padding:10px;border:1px solid var(--border);border-radius:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <span style="font-size:13px;color:var(--text-muted)">发件邮箱</span>
+                <select class="form-select" style="width:320px" x-model="detailSwitchSenderId">
+                    <template x-for="s in senders" :key="s.id">
+                        <option :value="String(s.id)" x-text="s.email + (s.display_name ? ' (' + s.display_name + ')' : '')"></option>
+                    </template>
+                </select>
+                <button class="btn btn-outline" @click="switchDetailSender()" :disabled="!detail.id || !detailSwitchSenderId">切换发件邮箱</button>
+                <span style="font-size:12px;color:var(--text-muted)">只改 sender，不改正文快照，切换后自动重建排程</span>
+            </div>
+
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="doPreflight(detail.id)">运行预检</button>
+                <a class="btn btn-primary" :href="'/api/plans/'+detail.id+'/export'" download>导出邮件 CSV</a>
+                <button class="btn btn-outline" @click="showDetailModal=false">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Delivery Preview Modal -->
+    <div class="modal-overlay" x-show="showPreviewModal" x-cloak @click.self="showPreviewModal=false">
+        <div class="modal" style="width:700px">
+            <div class="modal-title">发送排程预览</div>
+            <div style="margin-bottom:12px;display:flex;gap:8px">
+                <button class="btn btn-sm btn-outline" @click="doRebuildOutbox()" :disabled="rebuilding">
+                    <span x-show="rebuilding" class="spinner"></span> 重建排程
+                </button>
+                <span style="font-size:13px;color:var(--text-muted);line-height:32px"
+                    x-text="'共 '+previewSchedule.length+' 个收件人'"></span>
+            </div>
+            <div style="max-height:400px;overflow-y:auto">
+                <table class="data-table" style="font-size:12px">
+                        <thead>
+                            <tr>
+                                <th>收件人</th>
+                                <th>域名</th>
+                                <th>排程时间(UTC)</th>
+                                <th>上海时间</th>
+                                <th>状态</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <template x-for="r in previewSchedule" :key="r.recipient_id">
+                                <tr>
+                                    <td x-text="r.contact_email"></td>
+                                    <td x-text="r.contact_domain"></td>
+                                    <td x-text="formatDT(r.scheduled_at)"></td>
+                                    <td x-text="formatDT(r.scheduled_at_shanghai)"></td>
+                                    <td><span class="badge" :class="badgeClass(r.status)" x-text="r.status"></span></td>
+                                </tr>
+                            </template>
+                    </tbody>
+                </table>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showPreviewModal=false">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Preflight Report Modal -->
+    <div class="modal-overlay" x-show="showPreflightModal" x-cloak @click.self="showPreflightModal=false">
+        <div class="modal" style="width:600px">
+            <div class="modal-title">预检报告</div>
+            <div style="margin-bottom:12px">
+                <span class="badge" :class="preflightReport.status==='passed' ? 'badge-success' : 'badge-danger'"
+                    x-text="preflightReport.status==='passed' ? '全部通过' : '检查失败'"></span>
+                <span style="font-size:12px;color:var(--text-muted);margin-left:8px"
+                    x-text="preflightReport.timestamp||''"></span>
+            </div>
+            <table class="data-table" style="font-size:13px">
+                <thead>
+                    <tr>
+                        <th>检查项</th>
+                        <th>类别</th>
+                        <th>结果</th>
+                        <th>详情</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="c in (preflightReport.checks||[])" :key="c.name">
+                        <tr>
+                            <td x-text="c.name"></td>
+                            <td><span style="font-size:11px;color:var(--text-muted)" x-text="c.category"></span></td>
+                            <td><span class="badge" :class="c.ok ? 'badge-success' : 'badge-danger'"
+                                    x-text="c.ok ? '通过' : '失败'"></span></td>
+                            <td style="font-size:12px;max-width:250px" x-text="c.message"></td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showPreflightModal=false">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Create Plan Modal -->
+    <div class="modal-overlay" x-show="showCreateModal" x-cloak @click.self="showCreateModal=false">
+        <div class="modal" style="width:750px">
+            <div class="modal-title">新建邮件计划</div>
+
+            <!-- Step 1: Basic Info -->
+            <div x-show="createStep===1">
+                <div class="form-group">
+                    <label class="form-label">计划名称 *</label>
+                    <input class="form-input" x-model="createForm.name">
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                    <div class="form-group">
+                        <label class="form-label">选择站点 *</label>
+                        <select class="form-select" x-model="createForm.site_id" @change="onSiteChange()">
+                            <option value="">-- 选择站点 --</option>
+                            <template x-for="s in sites" :key="s.id">
+                                <option :value="s.id" x-text="s.name + (s.sender_email ? ' ['+s.sender_email+']' : '')">
+                                </option>
+                            </template>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">选择模板 *</label>
+                        <select class="form-select" x-model="createForm.template_id" @change="onTemplateChange()">
+                            <option value="">-- 选择模板 --</option>
+                            <template x-for="t in availableTemplates" :key="t.id">
+                                <option :value="t.id"
+                                    x-text="t.name + (t.template_type==='ai_outreach' ? ' [AI]' : '')"></option>
+                            </template>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- AI template info -->
+                <template x-if="selectedTemplateType==='ai_outreach'">
+                    <div
+                        style="padding:12px;background:var(--bg-secondary);border-radius:6px;margin-bottom:12px;border-left:3px solid var(--primary)">
+                        <div style="font-weight:600;margin-bottom:6px;color:var(--primary)">AI外联模板</div>
+                        <p style="font-size:13px;color:var(--text-muted);margin:0">
+                            该模板将使用AI为每个联系人生成个性化邮件草稿。创建计划后，需先生成草稿并审核通过后才能发送。</p>
+                        <template x-if="selectedTemplateDetail">
+                            <div style="margin-top:8px;font-size:12px">
+                                <template x-if="selectedTemplateDetail.ai_goal">
+                                    <div><strong>目标：</strong><span x-text="selectedTemplateDetail.ai_goal"></span></div>
+                                </template>
+                                <template x-if="selectedTemplateDetail.ai_tone">
+                                    <div><strong>语气：</strong><span x-text="selectedTemplateDetail.ai_tone"></span></div>
+                                </template>
+                                <template x-if="selectedTemplateDetail.ai_length_target">
+                                    <div><strong>长度：</strong><span
+                                            x-text="selectedTemplateDetail.ai_length_target"></span></div>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+                </template>
+
+                <!-- Static template: subject/body override fields -->
+                <template x-if="selectedTemplateType!=='ai_outreach'">
+                    <div>
+                        <div class="form-group">
+                            <label class="form-label">邮件主题（可微调）</label>
+                            <input class="form-input" x-model="createForm.subject_override">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">邮件正文（可微调）</label>
+                            <textarea class="form-textarea" x-model="createForm.body_override" rows="6"
+                                style="font-family:monospace;font-size:12px"></textarea>
+                        </div>
+                    </div>
+                </template>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                    <div class="form-group">
+                        <label class="form-label">发送间隔（分钟）</label>
+                        <input type="number" class="form-input" x-model.number="createForm.interval_minutes" min="1">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">每日上限</label>
+                        <input type="number" class="form-input" x-model.number="createForm.daily_limit" min="1">
+                    </div>
+                </div>
+                <div class="modal-actions">
+                    <button class="btn btn-outline" @click="showCreateModal=false">取消</button>
+                    <button class="btn btn-primary" @click="createStep=2; loadStep2()">下一步 - 选择收件人</button>
+                </div>
+            </div>
+
+            <!-- Step 2: Select Recipients (Domain or Contact mode) -->
+            <div x-show="createStep===2">
+                <!-- Mode toggle -->
+                <div style="display:flex;gap:8px;margin-bottom:12px">
+                    <button class="btn" :class="selectMode==='domain'?'btn-primary':'btn-outline'"
+                        @click="selectMode='domain'; selectedContactIds=[]; loadStep2()">按域名选择（推荐）</button>
+                    <button class="btn" :class="selectMode==='contact'?'btn-primary':'btn-outline'"
+                        @click="selectMode='contact'; selectedDomains=[]; loadStep2()">按联系人选择</button>
+                </div>
+
+                <!-- Domain mode -->
+                <template x-if="selectMode==='domain'">
+                    <div>
+                        <div class="toolbar">
+                            <div class="search-box">
+                                <input class="form-input" placeholder="搜索域名..." x-model="domainSearch"
+                                    @input.debounce.300ms="domainPage=1; loadDomainCandidates()" style="width:260px">
+                            </div>
+                            <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text-muted);cursor:pointer;margin-left:12px">
+                                <input type="checkbox" x-model="showAllDomainStatuses"
+                                    @change="domainPage=1; loadDomainCandidates()">
+                                显示不可投域名
+                            </label>
+                            <span class="spacer"></span>
+                            <span style="font-size:13px;color:var(--text-muted)">
+                                已选: <strong x-text="selectedDomains.length"></strong> 个域名
+                            </span>
+                        </div>
+                        <div style="max-height:350px;overflow-y:auto;border:1px solid var(--border);border-radius:6px">
+                            <table class="data-table" style="font-size:12px">
+                                <thead>
+                                    <tr>
+                                        <th class="checkbox-cell"><input type="checkbox" @change="toggleAllDomains($event)"></th>
+                                        <th>域名</th>
+                                        <th>状态</th>
+                                        <th>主联系人</th>
+                                        <th>适配度</th>
+                                        <th>备选数</th>
+                                        <th>操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <template x-for="d in domainCandidates" :key="d.domain">
+                                        <tr :style="d.can_plan_send ? '' : 'opacity:0.5'">
+                                            <td class="checkbox-cell">
+                                                <input type="checkbox" :value="d.domain"
+                                                    x-model="selectedDomains"
+                                                    :disabled="!d.can_plan_send">
+                                            </td>
+                                            <td x-text="d.domain"></td>
+                                            <td>
+                                                <span class="badge"
+                                                    :class="{
+                                                        'badge-success': d.domain_status==='ready',
+                                                        'badge-warning': d.domain_status==='manual_review',
+                                                        'badge-danger': d.domain_status==='excluded_only'||d.domain_status==='no_contacts',
+                                                        'badge-info': d.domain_status==='direct_submit_only'
+                                                    }"
+                                                    x-text="d.domain_status_reason"></span>
+                                            </td>
+                                            <td>
+                                                <span x-show="d.primary_contact" x-text="d.primary_contact?.email"></span>
+                                                <span x-show="!d.primary_contact" style="color:var(--text-muted)">-</span>
+                                            </td>
+                                            <td>
+                                                <span class="badge" x-show="d.primary_contact?.fit_level"
+                                                    :class="{'badge-success':d.primary_contact?.fit_level==='高','badge-warning':d.primary_contact?.fit_level==='中','badge-danger':d.primary_contact?.fit_level==='低'}"
+                                                    x-text="d.primary_contact?.fit_level"></span>
+                                                <span x-show="!d.primary_contact?.fit_level" style="color:var(--text-muted)">-</span>
+                                            </td>
+                                            <td x-text="d.backup_count||0"></td>
+                                            <td>
+                                                <template x-if="d.domain_status==='ready'">
+                                                    <span style="color:var(--text-muted);font-size:11px" x-text="d.primary_contact?.selection_source||''"></span>
+                                                </template>
+                                                <template x-if="d.domain_status==='manual_review'">
+                                                    <a href="/contacts" target="_blank" style="font-size:11px">指定主联系人</a>
+                                                </template>
+                                                <template x-if="d.domain_status==='excluded_only'">
+                                                    <a href="/contacts" target="_blank" style="font-size:11px">查看原因</a>
+                                                </template>
+                                                <template x-if="d.domain_status==='direct_submit_only'">
+                                                    <span style="font-size:11px;color:var(--text-muted)">转直投</span>
+                                                </template>
+                                                <template x-if="d.domain_status==='no_contacts'">
+                                                    <span style="font-size:11px;color:var(--text-muted)">无联系人</span>
+                                                </template>
+                                            </td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div style="display:flex;justify-content:center;gap:8px;margin-top:8px" x-show="domainTotalPages>1">
+                            <button class="btn btn-outline btn-sm" :disabled="domainPage<=1"
+                                @click="domainPage--; loadDomainCandidates()">上一页</button>
+                            <span style="line-height:32px;font-size:13px" x-text="domainPage+'/'+domainTotalPages"></span>
+                            <button class="btn btn-outline btn-sm" :disabled="domainPage>=domainTotalPages"
+                                @click="domainPage++; loadDomainCandidates()">下一页</button>
+                        </div>
+                    </div>
+                </template>
+
+                <!-- Contact mode (legacy) -->
+                <template x-if="selectMode==='contact'">
+                    <div>
+                        <div class="toolbar">
+                            <div class="search-box">
+                                <input class="form-input" placeholder="搜索邮箱/域名..." x-model="contactSearch"
+                                    @input.debounce.300ms="loadEligible()" style="width:260px">
+                            </div>
+                            <span class="spacer"></span>
+                            <span style="font-size:13px;color:var(--text-muted)">已选: <strong
+                                    x-text="selectedContactIds.length"></strong> 个联系人</span>
+                        </div>
+                        <div style="max-height:350px;overflow-y:auto;border:1px solid var(--border);border-radius:6px">
+                            <table class="data-table" style="font-size:12px">
+                                <thead>
+                                    <tr>
+                                        <th class="checkbox-cell"><input type="checkbox" @change="toggleAll($event)"></th>
+                                        <th>邮箱</th>
+                                        <th>域名</th>
+                                        <th>姓名</th>
+                                        <th>状态</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <template x-for="c in eligibleContacts" :key="c.id">
+                                        <tr>
+                                            <td class="checkbox-cell"><input type="checkbox" :value="c.id"
+                                                    x-model="selectedContactIds"></td>
+                                            <td x-text="c.email"></td>
+                                            <td x-text="c.domain"></td>
+                                            <td x-text="c.name||'-'"></td>
+                                            <td><span class="badge" :class="badgeClass(c.status)" x-text="c.status"></span></td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                            <p class="hint" x-show="eligibleTotal > eligibleContacts.length"
+                                style="margin-top:8px; color:#a05a00;">
+                                显示前 <span x-text="eligibleContacts.length"></span> /
+                                共 <span x-text="eligibleTotal"></span> 个合格联系人 ——
+                                输入关键词缩小范围或改用「按域名选择」。
+                            </p>
+                        </div>
+                    </div>
+                </template>
+
+                <div class="modal-actions">
+                    <button class="btn btn-outline" @click="createStep=1">上一步</button>
+                    <template x-if="selectMode==='domain'">
+                        <button class="btn btn-primary" @click="submitCreate()"
+                            :disabled="selectedDomains.length===0">创建计划 (<span x-text="selectedDomains.length"></span>
+                            个域名)</button>
+                    </template>
+                    <template x-if="selectMode==='contact'">
+                        <button class="btn btn-primary" @click="submitCreate()"
+                            :disabled="selectedContactIds.length===0">创建计划 (<span x-text="selectedContactIds.length"></span>
+                            人)</button>
+                    </template>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    function plansPage() {
+        return {
+            plans: [], sites: [], senders: [], allTemplates: [], availableTemplates: [],
+            statusFilter: '',
+            includeArchived: false,
+            archivedOnly: false,
+            statusCounts: {},
+            showDetailModal: false, detail: {}, detailRecipients: [], detailStats: {},
+            detailSwitchSenderId: '',
+            showCreateModal: false, createStep: 1,
+            createForm: { name: '', site_id: '', template_id: '', subject_override: '', body_override: '', interval_minutes: 5, daily_limit: 50 },
+            eligibleContacts: [], selectedContactIds: [], contactSearch: '',
+            eligibleTotal: 0, eligibleLimit: 200,
+            // Domain selection mode (new default)
+            selectMode: 'domain',
+            domainCandidates: [], selectedDomains: [], domainSearch: '',
+            domainPage: 1, domainTotalPages: 1,
+            showAllDomainStatuses: false,
+            selectedTemplateType: 'static',
+            selectedTemplateDetail: null,
+            // Delivery preview
+            showPreviewModal: false,
+            previewSchedule: [],
+            previewPlanId: null,
+            rebuilding: false,
+            // Preflight
+            showPreflightModal: false,
+            preflightReport: {},
+
+            async load() {
+                try {
+                    const params = new URLSearchParams();
+                    if (this.statusFilter) params.set('status', this.statusFilter);
+                    if (this.includeArchived) params.set('include_archived', 'true');
+                    if (this.archivedOnly) params.set('archived_only', 'true');
+                    const query = params.toString();
+                    const url = '/api/plans' + (query ? '?' + query : '');
+                    this.plans = await apiCall(url);
+                    this.sites = await apiCall('/api/sites');
+                    this.senders = await apiCall('/api/senders');
+                    this.allTemplates = await apiCall('/api/templates');
+                    this.computeCounts();
+                } catch (e) { toast('加载失败', 'error'); }
+            },
+
+            computeCounts() {
+                const m = { draft: 0, generating: 0, reviewing: 0, running: 0, paused: 0, done: 0, stopped: 0, archived: 0 };
+                for (const p of this.plans) {
+                    if (p.is_archived) m.archived++;
+                    if (p.status === '草稿') m.draft++;
+                    else if (p.status === '生成中') m.generating++;
+                    else if (p.status === '待审核') m.reviewing++;
+                    else if (p.status === '运行中') m.running++;
+                    else if (p.status === '已暂停') m.paused++;
+                    else if (p.status === '已完成') m.done++;
+                    else if (p.status === '已停止') m.stopped++;
+                }
+                this.statusCounts = m;
+            },
+
+            async openCreate() {
+                this.createStep = 1;
+                this.createForm = { name: '', site_id: '', template_id: '', subject_override: '', body_override: '', interval_minutes: 5, daily_limit: 50 };
+                this.selectedContactIds = [];
+                this.selectedDomains = [];
+                this.domainCandidates = [];
+                this.domainSearch = '';
+                this.domainPage = 1;
+                this.showAllDomainStatuses = false;
+                this.selectMode = 'domain';
+                this.selectedTemplateType = 'static';
+                this.selectedTemplateDetail = null;
+                this.showCreateModal = true;
+                // Refresh templates and sites so newly created ones appear
+                try {
+                    this.allTemplates = await apiCall('/api/templates');
+                    this.sites = await apiCall('/api/sites');
+                } catch (e) { /* keep stale data on failure */ }
+            },
+
+            onSiteChange() {
+                const sid = parseInt(this.createForm.site_id);
+                this.availableTemplates = this.allTemplates.filter(t => !t.site_id || t.site_id === sid);
+                this.createForm.template_id = '';
+                this.selectedTemplateType = 'static';
+                this.selectedTemplateDetail = null;
+                this.createForm.subject_override = '';
+                this.createForm.body_override = '';
+            },
+
+            onTemplateChange() {
+                const tid = parseInt(this.createForm.template_id);
+                const t = this.allTemplates.find(x => x.id === tid);
+                if (t) {
+                    this.selectedTemplateType = t.template_type || 'static';
+                    this.selectedTemplateDetail = t;
+                    if (this.selectedTemplateType !== 'ai_outreach') {
+                        this.createForm.subject_override = t.subject_template || '';
+                        this.createForm.body_override = t.body_html || '';
+                    } else {
+                        this.createForm.subject_override = '';
+                        this.createForm.body_override = '';
+                    }
+                } else {
+                    this.selectedTemplateType = 'static';
+                    this.selectedTemplateDetail = null;
+                }
+            },
+
+            loadStep2() {
+                if (this.selectMode === 'domain') {
+                    this.loadDomainCandidates();
+                } else {
+                    this.loadEligible();
+                }
+            },
+
+            async loadDomainCandidates() {
+                try {
+                    const params = new URLSearchParams();
+                    params.set('per_page', '50');
+                    params.set('page', String(this.domainPage));
+                    if (!this.showAllDomainStatuses) params.set('status', 'ready');
+                    if (this.domainSearch) params.set('search', this.domainSearch);
+                    if (this.createForm.template_id) params.set('template_id', this.createForm.template_id);
+                    const url = '/api/contacts/domain-candidates?' + params.toString();
+                    const resp = await apiCall(url);
+                    this.domainCandidates = resp.items || [];
+                    this.domainTotalPages = resp.total_pages || 1;
+                } catch (e) { console.error(e); }
+            },
+
+            toggleAllDomains(ev) {
+                const pageDomains = this.domainCandidates
+                    .filter(d => d.can_plan_send)
+                    .map(d => d.domain);
+                if (ev.target.checked) {
+                    // Merge current page into selection (no duplicates)
+                    const existing = new Set(this.selectedDomains);
+                    for (const d of pageDomains) existing.add(d);
+                    this.selectedDomains = [...existing];
+                } else {
+                    // Remove only current page from selection
+                    const remove = new Set(pageDomains);
+                    this.selectedDomains = this.selectedDomains.filter(d => !remove.has(d));
+                }
+            },
+
+            async loadEligible() {
+                try {
+                    const params = new URLSearchParams();
+                    if (this.contactSearch) params.set('search', this.contactSearch);
+                    if (this.createForm.template_id) params.set('template_id', this.createForm.template_id);
+                    params.set('limit', String(this.eligibleLimit));
+                    const url = '/api/plans/eligible-contacts?' + params.toString();
+                    const resp = await apiCall(url);
+                    // Backwards-compat: older response was a bare array.
+                    // The current API returns { items, total, limit, offset }.
+                    if (Array.isArray(resp)) {
+                        this.eligibleContacts = resp;
+                        this.eligibleTotal = resp.length;
+                    } else {
+                        this.eligibleContacts = resp.items || [];
+                        this.eligibleTotal = resp.total || 0;
+                    }
+                } catch (e) { console.error(e); }
+            },
+
+            toggleAll(ev) {
+                if (ev.target.checked) {
+                    this.selectedContactIds = this.eligibleContacts.map(c => String(c.id));
+                } else {
+                    this.selectedContactIds = [];
+                }
+            },
+
+            async submitCreate() {
+                try {
+                    const payload = {
+                        name: this.createForm.name,
+                        site_id: parseInt(this.createForm.site_id),
+                        template_id: parseInt(this.createForm.template_id),
+                        interval_minutes: this.createForm.interval_minutes,
+                        daily_limit: this.createForm.daily_limit,
+                    };
+                    if (this.selectMode === 'domain') {
+                        const validation = await apiCall('/api/contacts/domain-candidates/validate', 'POST', {
+                            domains: this.selectedDomains,
+                            template_id: parseInt(this.createForm.template_id),
+                        });
+                        const invalidDomains = validation.invalid_domains || [];
+                        if (invalidDomains.length > 0) {
+                            const invalidSet = new Set(invalidDomains.map(item => item.domain));
+                            this.selectedDomains = this.selectedDomains.filter(domain => !invalidSet.has(domain));
+                            const preview = invalidDomains
+                                .slice(0, 5)
+                                .map(item => `${item.domain}(${item.domain_status_reason})`)
+                                .join(', ');
+                            toast(
+                                '已自动移除不可投域名: ' + preview +
+                                (invalidDomains.length > 5 ? ` 等 ${invalidDomains.length} 个` : ''),
+                                'warning'
+                            );
+                            await this.loadDomainCandidates();
+                            return;
+                        }
+                        payload.domain_targets = this.selectedDomains;
+                        payload.contact_ids = [];
+                    } else {
+                        payload.contact_ids = this.selectedContactIds.map(Number);
+                    }
+                    if (this.selectedTemplateType !== 'ai_outreach') {
+                        payload.subject_override = this.createForm.subject_override;
+                        payload.body_override = this.createForm.body_override;
+                    }
+                    await apiCall('/api/plans', 'POST', payload);
+                    toast('计划创建成功', 'success');
+                    this.showCreateModal = false;
+                    await this.load();
+                } catch (e) { toast('创建失败: ' + e.message, 'error'); }
+            },
+
+            async controlPlan(id, action) {
+                const labels = { start: '启动', pause: '暂停', resume: '恢复', stop: '停止' };
+                if (action === 'stop' && !confirm('确定停止该计划？停止后不可恢复。')) return;
+                try {
+                    await apiCall('/api/plans/' + id + '/' + action, 'POST');
+                    toast(labels[action] + '成功', 'success');
+                    await this.load();
+                } catch (e) { toast(e.message, 'error'); }
+            },
+
+            async showDetail(id) {
+                try {
+                    const data = await apiCall('/api/plans/' + id);
+                    this.detail = data;
+                    this.detailRecipients = data.recipients || [];
+                    const stats = { approved: 0, replied: 0, bounced: 0, failed: 0 };
+                    for (const r of this.detailRecipients) {
+                        if (r.status === 'approved') stats.approved++;
+                        else if (r.status === 'replied') stats.replied++;
+                        else if (r.status === 'bounced') stats.bounced++;
+                        else if (r.status === 'failed') stats.failed++;
+                    }
+                    this.detailStats = stats;
+                    this.detailSwitchSenderId = data.sender_id ? String(data.sender_id) : '';
+                    this.showDetailModal = true;
+                } catch (e) { toast('加载失败', 'error'); }
+            },
+
+            async switchDetailSender() {
+                if (!this.detail.id || !this.detailSwitchSenderId) return;
+                try {
+                    const res = await apiCall('/api/plans/' + this.detail.id + '/switch-sender', 'POST', {
+                        sender_id: parseInt(this.detailSwitchSenderId),
+                    });
+                    toast(res.message, 'success');
+                    await this.load();
+                    await this.showDetail(this.detail.id);
+                } catch (e) { toast('切换发件邮箱失败: ' + e.message, 'error'); }
+            },
+
+            async showDeliveryPreview(id) {
+                try {
+                    this.previewPlanId = id;
+                    this.previewSchedule = await apiCall('/api/plans/' + id + '/delivery-preview');
+                    this.showPreviewModal = true;
+                } catch (e) { toast('加载排程失败: ' + e.message, 'error'); }
+            },
+
+            async doRebuildOutbox() {
+                if (!this.previewPlanId) return;
+                this.rebuilding = true;
+                try {
+                    const res = await apiCall('/api/plans/' + this.previewPlanId + '/rebuild-outbox', 'POST');
+                    toast(res.message, 'success');
+                    this.previewSchedule = await apiCall('/api/plans/' + this.previewPlanId + '/delivery-preview');
+                } catch (e) { toast(e.message, 'error'); }
+                finally { this.rebuilding = false; }
+            },
+
+            async doPreflight(id) {
+                try {
+                    toast('正在运行预检...', 'info');
+                    const report = await apiCall('/api/plans/' + id + '/preflight', 'POST');
+                    this.preflightReport = report;
+                    this.showPreflightModal = true;
+                    await this.load();
+                } catch (e) { toast('预检失败: ' + e.message, 'error'); }
+            },
+
+            async removePlan(id) {
+                if (!confirm('确定删除该计划？')) return;
+                try {
+                    await apiCall('/api/plans/' + id, 'DELETE');
+                    toast('删除成功', 'success');
+                    await this.load();
+                } catch (e) { toast(e.message, 'error'); }
+            },
+
+            async archivePlan(id) {
+                if (!confirm('确定归档该计划？归档不会删除任何发送、草稿或回复历史。')) return;
+                try {
+                    await apiCall('/api/plans/' + id + '/archive', 'POST');
+                    toast('归档成功', 'success');
+                    await this.load();
+                } catch (e) { toast(e.message, 'error'); }
+            },
+
+            async unarchivePlan(id) {
+                try {
+                    await apiCall('/api/plans/' + id + '/unarchive', 'POST');
+                    toast('已取消归档', 'success');
+                    await this.load();
+                    if (this.showDetailModal && this.detail.id === id) {
+                        await this.showDetail(id);
+                    }
+                } catch (e) { toast(e.message, 'error'); }
+            },
+
+            async resetPlanToDraft(id) {
+                if (!confirm('确定将该计划回到草稿状态？这会清空当前排程时间，并要求重新预检。')) return;
+                try {
+                    await apiCall('/api/plans/' + id + '/reset-draft', 'POST');
+                    toast('已回到草稿状态', 'success');
+                    await this.load();
+                    if (this.showDetailModal && this.detail.id === id) {
+                        await this.showDetail(id);
+                    }
+                } catch (e) { toast(e.message, 'error'); }
+            },
+
+            badgeClass(status) {
+                const map = {
+                    '草稿': 'badge-secondary',
+                    '生成中': 'badge-info',
+                    '待审核': 'badge-warning',
+                    '运行中': 'badge-success',
+                    '已暂停': 'badge-warning',
+                    '已停止': 'badge-secondary',
+                    '已完成': 'badge-success',
+                    '异常': 'badge-danger',
+                    'pending': 'badge-secondary',
+                    'approved': 'badge-info',
+                    'sent': 'badge-success',
+                    'replied': 'badge-success',
+                    'bounced': 'badge-warning',
+                    'failed': 'badge-danger',
+                    'withdrawn': 'badge-secondary',
+                    '未触达': 'badge-secondary',
+                    '已发送': 'badge-success',
+                    '已回复': 'badge-success',
+                };
+                return map[status] || 'badge-secondary';
+            },
+
+            formatDT(isoStr) {
+                if (!isoStr) return '-';
+                return isoStr.replace('T', ' ').substring(0, 19);
+            }
+        };
+    }
+</script>
+{% endblock %}

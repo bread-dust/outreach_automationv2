@@ -1,0 +1,1015 @@
+{% extends "base.html" %}
+{% set active_page = "replies" %}
+
+{% block title %}回复工作台 - 邮件外链系统{% endblock %}
+
+{% block content %}
+<div x-data="repliesApp()" x-init="init()">
+    <h1 style="margin-bottom:1rem;">回复工作台</h1>
+
+    <div class="stats-row">
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.total || 0"></div>
+            <div class="stat-label">回复记录</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.domain_total || 0"></div>
+            <div class="stat-label">回复域名</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.unprocessed || 0"></div>
+            <div class="stat-label">未处理</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.valid || 0"></div>
+            <div class="stat-label">有效回复</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.pricing || 0"></div>
+            <div class="stat-label">询价/报价</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.follow_up || 0"></div>
+            <div class="stat-label">待跟进</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.owner_replied || 0"></div>
+            <div class="stat-label">我已回复</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.cooperated_contacts || 0"></div>
+            <div class="stat-label">已合作联系人</div>
+        </div>
+    </div>
+
+    <div class="toolbar">
+        <input class="form-input" type="text" placeholder="搜索邮箱 / 域名 / 计划..."
+            x-model="search" @keyup.enter="page=1; load()" style="flex:1; min-width:260px;">
+        <select class="form-select" x-model="outcome" @change="page=1; load()" style="width:150px;">
+            <option value="">全部回复</option>
+            <option value="unprocessed">未处理</option>
+            <option value="valid">有效回复</option>
+            <option value="pricing">询价/报价</option>
+            <option value="follow_up">待跟进</option>
+            <option value="invalid">无效回复</option>
+            <option value="rejected">拒绝/不合作</option>
+        </select>
+        <select class="form-select" x-model.number="perPage" @change="page=1; load()" style="width:100px;">
+            <option value="20">20/页</option>
+            <option value="50">50/页</option>
+            <option value="100">100/页</option>
+            <option value="200">200/页</option>
+        </select>
+        <button class="btn btn-outline" @click="page=1; load()">搜索</button>
+        <div class="spacer"></div>
+        <button class="btn btn-primary" @click="syncRepliesNow()" :disabled="syncingNow">
+            <span x-text="syncingNow ? '同步中...' : '立即同步回复'"></span>
+        </button>
+        <button class="btn btn-warning" @click="backfillBodies()" :disabled="backfilling">
+            <span x-text="backfilling ? '补全中...' : '补全已同步回复正文'"></span>
+        </button>
+        <button class="btn btn-outline" @click="exportCsv(false)">导出完整CSV</button>
+        <button class="btn btn-primary" @click="exportCsv(true)">只导出域名</button>
+    </div>
+    <div class="toolbar" style="margin-top:-0.5rem; flex-wrap:wrap;">
+        <select class="form-select" x-model="ownerReply" @change="page=1; load()" style="width:130px;">
+            <option value="">全部我方回复</option>
+            <option value="unreplied">我方未回</option>
+            <option value="replied">我方已回</option>
+        </select>
+        <select class="form-select" x-model="cooperation" @change="page=1; load()" style="width:120px;">
+            <option value="">全部合作</option>
+            <option value="none">未合作</option>
+            <option value="has">已合作</option>
+        </select>
+        <select class="form-select" x-model="coopStatus" @change="page=1; load()" style="width:140px;">
+            <option value="">全部合作状态</option>
+            <option value="live">已上线</option>
+            <option value="pending">待发布</option>
+            <option value="removed">已移除</option>
+            <option value="expired">已失效</option>
+        </select>
+        <select class="form-select" x-model="metric" @change="page=1; load()" style="width:130px;">
+            <option value="">全部域名指标</option>
+            <option value="has">已填指标</option>
+            <option value="missing">未填指标</option>
+        </select>
+        <input class="form-input" type="number" min="0" max="100" placeholder="DR ≥"
+            x-model.number="minDr" @keyup.enter="page=1; load()" style="width:88px;">
+        <input class="form-input" type="number" min="0" max="100" placeholder="AS ≥"
+            x-model.number="minAs" @keyup.enter="page=1; load()" style="width:88px;">
+        <select class="form-select" x-model="hasBody" @change="page=1; load()" style="width:120px;">
+            <option value="">全部正文</option>
+            <option value="yes">有正文</option>
+            <option value="no">无正文</option>
+        </select>
+        <button class="btn btn-outline" @click="page=1; load()">应用筛选</button>
+        <button class="btn btn-outline" @click="resetFilters()">重置筛选</button>
+    </div>
+
+    <div class="table-container">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>域名</th>
+                    <th>邮箱</th>
+                    <th>处理状态</th>
+                    <th>计划</th>
+                    <th>发件邮箱</th>
+                    <th>发送时间</th>
+                    <th>回复时间</th>
+                    <th>我方回复</th>
+                    <th>合作状态</th>
+                    <th>回复内容</th>
+                    <th>备注</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="item in items" :key="item.recipient_id">
+                    <tr>
+                        <td>
+                            <button class="btn btn-sm btn-outline" @click="copy(item.domain)" title="复制域名"
+                                x-text="item.domain || '-'"></button>
+                        </td>
+                        <td x-text="item.email || '-'"></td>
+                        <td>
+                            <span class="badge" :class="outcomeBadge(item.outcome)" x-text="item.outcome_label"></span>
+                        </td>
+                        <td x-text="item.plan_name || '-'"></td>
+                        <td x-text="item.sender_email || '-'"></td>
+                        <td x-text="format(item.sent_at)"></td>
+                        <td x-text="format(item.replied_at)"></td>
+                        <td>
+                            <span class="badge" :class="item.owner_reply_count > 0 ? 'badge-completed' : 'badge-pending'"
+                                x-text="ownerReplyLabel(item)"></span>
+                            <div style="font-size:12px;color:var(--text-muted);margin-top:4px;"
+                                x-text="format(item.owner_last_replied_at)"></div>
+                        </td>
+                        <td>
+                            <span class="badge" :class="item.cooperation_count > 0 ? 'badge-completed' : 'badge-pending'"
+                                x-text="cooperationLabel(item)"></span>
+                            <div style="font-size:12px;color:var(--text-muted);margin-top:4px;"
+                                x-text="format(item.last_cooperated_at)"></div>
+                            <!-- DR / AS quick badges (filled once per domain) -->
+                            <div style="font-size:11px; margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;"
+                                x-show="item.domain_metric">
+                                <span style="padding:1px 6px; border-radius:4px; background:#f1f5f9;"
+                                    x-show="item.domain_metric?.ahrefs_dr != null">
+                                    DR <strong x-text="item.domain_metric?.ahrefs_dr"></strong>
+                                </span>
+                                <span style="padding:1px 6px; border-radius:4px; background:#f1f5f9;"
+                                    x-show="item.domain_metric?.semrush_as != null">
+                                    AS <strong x-text="item.domain_metric?.semrush_as"></strong>
+                                </span>
+                            </div>
+                            <!-- Latest cooperation link snippet -->
+                            <div style="font-size:11px; margin-top:4px; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
+                                x-show="item.latest_cooperation?.url"
+                                :title="item.latest_cooperation?.url">
+                                <a :href="item.latest_cooperation?.url" target="_blank" rel="noopener"
+                                    x-text="item.latest_cooperation?.anchor_text || item.latest_cooperation?.url"></a>
+                            </div>
+                        </td>
+                        <td style="max-width:320px;">
+                            <div style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"
+                                x-text="item.reply_subject || '-'"></div>
+                            <div style="color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"
+                                x-text="item.reply_snippet || '暂无正文，可能是改版前已同步的历史回复'"></div>
+                        </td>
+                        <td style="max-width:260px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"
+                            x-text="item.notes || '-'"></td>
+                        <td class="actions">
+                            <button class="btn btn-sm btn-success" @click="quickMark(item, 'valid')">有效</button>
+                            <button class="btn btn-sm btn-warning" @click="quickMark(item, 'pricing')">询价</button>
+                            <button class="btn btn-sm btn-outline" @click="quickMark(item, 'follow_up')">跟进</button>
+                            <button class="btn btn-sm btn-outline" @click="openMailboxSearch(item)">邮箱搜索</button>
+                            <button class="btn btn-sm btn-primary" @click="markOwnerReply(item, 1)">我已回+1</button>
+                            <button class="btn btn-sm btn-outline" @click="markOwnerReply(item, -1)"
+                                x-show="item.owner_reply_count > 0">撤销</button>
+                            <button class="btn btn-sm btn-success" @click="markCooperation(item, 1)">合作+1</button>
+                            <button class="btn btn-sm btn-outline" @click="markCooperation(item, -1)"
+                                x-show="item.cooperation_count > 0">合作撤销</button>
+                            <button class="btn btn-sm btn-info" @click="openCoopModal(item)">合作详情</button>
+                            <button class="btn btn-sm btn-outline" @click="openThread(item)"
+                                x-text="`全部回复(${item.reply_message_count || 0})`"></button>
+                            <button class="btn btn-sm btn-outline" @click="openBody(item)">查看正文</button>
+                            <button class="btn btn-sm btn-outline" @click="openMark(item)">备注/更多</button>
+                        </td>
+                    </tr>
+                </template>
+                <tr x-show="items.length === 0">
+                    <td colspan="12" style="text-align:center; padding:2rem; color:#999;">暂无回复记录</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="pagination" x-show="totalPages > 1">
+        <button class="btn btn-sm" @click="page > 1 && (page--, load())" :disabled="page <= 1">上一页</button>
+        <span x-text="`第 ${page} / ${totalPages} 页 (共 ${total} 条)`"></span>
+        <button class="btn btn-sm" @click="page < totalPages && (page++, load())"
+            :disabled="page >= totalPages">下一页</button>
+    </div>
+
+    <div class="modal-overlay" x-show="modal" x-cloak @click.self="modal=false">
+        <div class="modal" style="width:560px">
+            <div class="modal-title">处理回复</div>
+            <div class="form-group">
+                <label class="form-label">域名 / 邮箱</label>
+                <div x-text="`${current?.domain || '-'} / ${current?.email || '-'}`"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">回复主题</label>
+                <div x-text="current?.reply_subject || '-'"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">回复正文</label>
+                <div style="white-space:pre-wrap; max-height:260px; overflow:auto; padding:12px; border:1px solid var(--border); border-radius:6px; background:#f8fafc;"
+                    x-text="current?.reply_body || '暂无正文。历史回复是在保存正文功能上线前同步的，请用“邮箱搜索”查看原邮件。'"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">处理状态</label>
+                <select class="form-select" x-model="markForm.outcome">
+                    <option value="valid">有效回复</option>
+                    <option value="pricing">询价/报价</option>
+                    <option value="follow_up">待跟进</option>
+                    <option value="invalid">无效回复</option>
+                    <option value="rejected">拒绝/不合作</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label class="form-label">备注</label>
+                <textarea class="form-textarea" rows="5" x-model="markForm.notes"
+                    placeholder="记录对方要求、报价、下一步动作等"></textarea>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="modal=false">取消</button>
+                <button class="btn btn-primary" @click="saveMark()">保存</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============================================================
+         Cooperation detail modal — DR/AS metrics + cooperation records.
+         Two independent forms inside one panel:
+           1. Domain metrics — keyed by domain, written once, reused
+              across every contact on that domain.
+           2. Cooperation records — many per contact. URL / anchor /
+              type / dofollow flag / cost / target_url / status /
+              cooperated_at / notes.
+         ============================================================ -->
+    <div class="modal-overlay" x-show="coopModal" x-cloak @click.self="coopModal=false">
+        <div class="modal" style="width:min(880px, 94vw); max-height:92vh; overflow:auto;">
+            <div class="modal-title">
+                合作详情 — <span x-text="current?.domain || '-'"></span>
+                <span style="font-weight:400; color:var(--text-muted); font-size:13px;"
+                    x-text="`(${current?.email || '-'})`"></span>
+            </div>
+
+            <!-- Section 1: Domain metrics -->
+            <div style="margin:1rem 0; padding:12px; background:#f8fafc; border-radius:6px;">
+                <h4 style="margin:0 0 12px;">域名指标（同域名的所有合作共享）</h4>
+                <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px;">
+                    <div>
+                        <label class="form-label" style="font-size:12px;">Ahrefs DR</label>
+                        <input type="number" min="0" max="100" class="form-input"
+                            x-model.number="metricForm.ahrefs_dr" placeholder="0-100">
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:12px;">Semrush AS</label>
+                        <input type="number" min="0" max="100" class="form-input"
+                            x-model.number="metricForm.semrush_as" placeholder="0-100">
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:12px;">月预估流量</label>
+                        <input type="number" min="0" class="form-input"
+                            x-model.number="metricForm.ahrefs_traffic" placeholder="可选">
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:12px;">国家代码</label>
+                        <input type="text" maxlength="3" class="form-input"
+                            x-model="metricForm.country" placeholder="US / GB / DE">
+                    </div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr 2fr; gap:8px; margin-top:8px;">
+                    <div>
+                        <label class="form-label" style="font-size:12px;">语言</label>
+                        <input type="text" maxlength="10" class="form-input"
+                            x-model="metricForm.language" placeholder="en / zh / fr">
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:12px;">细分领域</label>
+                        <input type="text" maxlength="50" class="form-input"
+                            x-model="metricForm.niche" placeholder="home_decor">
+                    </div>
+                    <div>
+                        <label class="form-label" style="font-size:12px;">备注</label>
+                        <input type="text" class="form-input"
+                            x-model="metricForm.notes" placeholder="可选">
+                    </div>
+                </div>
+                <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
+                    <button class="btn btn-sm btn-primary" @click="saveDomainMetric()">保存域名指标</button>
+                    <span style="font-size:12px; color:var(--text-muted);"
+                        x-show="metricForm.metrics_updated_at"
+                        x-text="`上次更新: ${metricForm.metrics_updated_at}`"></span>
+                </div>
+            </div>
+
+            <!-- Section 2: Cooperation records list -->
+            <div style="margin-top:1rem;">
+                <div style="display:flex; align-items:center; justify-content:space-between;">
+                    <h4 style="margin:0;">合作记录
+                        <span style="font-weight:400; color:var(--text-muted); font-size:13px;"
+                            x-text="`(${coopRecords.length})`"></span>
+                    </h4>
+                    <button class="btn btn-sm btn-success" @click="newCoopForm()"
+                        x-show="!coopFormVisible">+ 新增合作</button>
+                </div>
+
+                <!-- Add / edit form -->
+                <div x-show="coopFormVisible" style="margin-top:12px; padding:12px; border:1px solid var(--border); border-radius:6px;">
+                    <div style="font-weight:600; margin-bottom:8px;"
+                        x-text="coopForm.id ? `编辑合作 #${coopForm.id}` : '新增合作记录'"></div>
+                    <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px;">
+                        <div>
+                            <label class="form-label" style="font-size:12px;">合作链接 URL *</label>
+                            <input type="url" class="form-input" x-model="coopForm.url"
+                                placeholder="https://blog.com/post-x">
+                        </div>
+                        <div>
+                            <label class="form-label" style="font-size:12px;">合作日期 *</label>
+                            <input type="date" class="form-input" x-model="coopForm.cooperated_at">
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 2fr; gap:8px; margin-top:8px;">
+                        <div>
+                            <label class="form-label" style="font-size:12px;">锚文本</label>
+                            <input type="text" class="form-input" x-model="coopForm.anchor_text"
+                                placeholder="best blackout curtains">
+                        </div>
+                        <div>
+                            <label class="form-label" style="font-size:12px;">指向我方页面</label>
+                            <input type="url" class="form-input" x-model="coopForm.target_url"
+                                placeholder="https://kgorge.com/blackout">
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px; margin-top:8px;">
+                        <div>
+                            <label class="form-label" style="font-size:12px;">合作类型</label>
+                            <select class="form-select" x-model="coopForm.cooperation_type">
+                                <option value="">-- 选择 --</option>
+                                <option value="guest_post">投稿（guest post）</option>
+                                <option value="link_insertion">链接植入（niche edit）</option>
+                                <option value="paid_placement">付费投放</option>
+                                <option value="link_exchange">互换</option>
+                                <option value="mention">品牌提及</option>
+                                <option value="other">其它</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label" style="font-size:12px;">链接属性</label>
+                            <select class="form-select" x-model="coopForm.link_type">
+                                <option value="">-- 选择 --</option>
+                                <option value="dofollow">dofollow</option>
+                                <option value="nofollow">nofollow</option>
+                                <option value="sponsored">sponsored</option>
+                                <option value="ugc">ugc</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label" style="font-size:12px;">状态</label>
+                            <select class="form-select" x-model="coopForm.status">
+                                <option value="live">已上线</option>
+                                <option value="pending">待发布</option>
+                                <option value="removed">已移除</option>
+                                <option value="expired">已失效</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label" style="font-size:12px;">成本（USD）</label>
+                            <input type="number" step="0.01" min="0" class="form-input"
+                                x-model.number="coopForm.cost" placeholder="0">
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 2fr; gap:8px; margin-top:8px;">
+                        <div>
+                            <label class="form-label" style="font-size:12px;">最后验证日期</label>
+                            <input type="date" class="form-input" x-model="coopForm.last_verified_at">
+                        </div>
+                        <div>
+                            <label class="form-label" style="font-size:12px;">备注</label>
+                            <input type="text" class="form-input" x-model="coopForm.notes"
+                                placeholder="编辑要求 / 投放周期 / 特殊条款">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:8px; margin-top:12px;">
+                        <button class="btn btn-primary" @click="saveCoop()">保存</button>
+                        <button class="btn btn-outline" @click="cancelCoopForm()">取消</button>
+                    </div>
+                </div>
+
+                <!-- Records table -->
+                <div style="margin-top:12px; max-height:400px; overflow:auto;">
+                    <table class="data-table" style="font-size:13px;">
+                        <thead>
+                            <tr>
+                                <th>日期</th>
+                                <th>URL / 锚文本</th>
+                                <th>类型</th>
+                                <th>属性</th>
+                                <th>状态</th>
+                                <th>成本</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <template x-for="rec in coopRecords" :key="rec.id">
+                                <tr>
+                                    <td x-text="rec.cooperated_at || '-'"></td>
+                                    <td style="max-width:240px;">
+                                        <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
+                                            :title="rec.url">
+                                            <a :href="rec.url" target="_blank" rel="noopener"
+                                                x-show="rec.url" x-text="rec.url"></a>
+                                            <span x-show="!rec.url" style="color:var(--text-muted);">（未填）</span>
+                                        </div>
+                                        <div style="color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
+                                            x-text="rec.anchor_text || ''"></div>
+                                    </td>
+                                    <td x-text="cooperationTypeLabel(rec.cooperation_type)"></td>
+                                    <td x-text="rec.link_type || '-'"></td>
+                                    <td>
+                                        <span class="badge" :class="coopStatusBadge(rec.status)"
+                                            x-text="coopStatusLabel(rec.status)"></span>
+                                    </td>
+                                    <td x-text="rec.cost != null ? `$${rec.cost}` : '-'"></td>
+                                    <td style="white-space:nowrap;">
+                                        <button class="btn btn-sm btn-outline" @click="editCoop(rec)">编辑</button>
+                                        <button class="btn btn-sm btn-danger" @click="deleteCoop(rec)">删除</button>
+                                    </td>
+                                </tr>
+                            </template>
+                            <tr x-show="coopRecords.length === 0">
+                                <td colspan="7" style="text-align:center; padding:1rem; color:var(--text-muted);">
+                                    暂无合作记录
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="modal-actions" style="margin-top:1rem;">
+                <button class="btn btn-primary" @click="coopModal=false">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" x-show="bodyModal" x-cloak @click.self="bodyModal=false">
+        <div class="modal" style="width:min(900px, 92vw); max-height:90vh;">
+            <div class="modal-title">回复正文</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+                <div>
+                    <label class="form-label">域名</label>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <span x-text="current?.domain || '-'"></span>
+                        <button class="btn btn-sm btn-outline" @click="copy(current?.domain)">复制</button>
+                    </div>
+                </div>
+                <div>
+                    <label class="form-label">邮箱</label>
+                    <div x-text="current?.email || '-'"></div>
+                </div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">主题</label>
+                <div x-text="current?.reply_subject || current?.subject || '-'"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label">正文</label>
+                <textarea class="form-textarea" readonly
+                    style="min-height:420px; font-size:14px; line-height:1.7; white-space:pre-wrap;"
+                    x-text="current?.reply_body || '暂无正文。历史回复是在保存正文功能上线前同步的，请先点“同步回复正文”，或用“邮箱搜索”查看原邮件。'"></textarea>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="openMailboxSearch(current)">邮箱搜索</button>
+                <button class="btn btn-outline" @click="copy(current?.reply_body || '')">复制正文</button>
+                <button class="btn btn-primary" @click="bodyModal=false">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" x-show="threadModal" x-cloak @click.self="threadModal=false">
+        <div class="modal" style="width:min(980px, 94vw); max-height:92vh; overflow:auto;">
+            <div class="modal-title">
+                全部回复记录
+                <span style="font-weight:400; color:var(--text-muted); font-size:13px;"
+                    x-text="threadData ? `(${threadData.total || 0} 封)` : ''"></span>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; margin-bottom:12px;">
+                <div>
+                    <label class="form-label">域名</label>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <span x-text="threadData?.domain || current?.domain || '-'"></span>
+                        <button class="btn btn-sm btn-outline" @click="copy(threadData?.domain || current?.domain)">复制</button>
+                    </div>
+                </div>
+                <div>
+                    <label class="form-label">邮箱</label>
+                    <div x-text="threadData?.email || current?.email || '-'"></div>
+                </div>
+                <div>
+                    <label class="form-label">计划</label>
+                    <div x-text="threadData?.plan_name || current?.plan_name || '-'"></div>
+                </div>
+            </div>
+
+            <div x-show="threadLoading" style="padding:2rem; text-align:center; color:var(--text-muted);">
+                正在加载回复记录...
+            </div>
+
+            <div x-show="!threadLoading && threadMessages.length === 0"
+                style="padding:2rem; text-align:center; color:var(--text-muted); border:1px solid var(--border); border-radius:8px;">
+                暂无可展示的真人回复。自动回复/OOO 不会显示在这里。
+            </div>
+
+            <div x-show="!threadLoading && threadMessages.length > 0"
+                style="display:flex; flex-direction:column; gap:12px;">
+                <template x-for="msg in threadMessages" :key="msg.id">
+                    <div style="border:1px solid var(--border); border-radius:8px; padding:12px; background:#fff;">
+                        <div style="display:flex; justify-content:space-between; gap:12px; align-items:flex-start;">
+                            <div style="min-width:0;">
+                                <div style="font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
+                                    x-text="msg.subject || '(无主题)'"></div>
+                                <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">
+                                    <span x-text="msg.from_email || '-'"></span>
+                                    <span> · </span>
+                                    <span x-text="format(msg.received_at || msg.created_at)"></span>
+                                </div>
+                            </div>
+                            <button class="btn btn-sm btn-outline" @click="copy(msg.body_text || msg.snippet || '')">复制</button>
+                        </div>
+                        <pre style="margin:10px 0 0; white-space:pre-wrap; word-break:break-word; max-height:360px; overflow:auto; line-height:1.6; font-family:inherit; font-size:14px; background:#f8fafc; padding:10px; border-radius:6px;"
+                            x-text="msg.body_text || msg.snippet || '暂无正文'"></pre>
+                    </div>
+                </template>
+            </div>
+
+            <div class="modal-actions" style="margin-top:1rem;">
+                <button class="btn btn-outline" @click="copyAllThread()">复制全部回复</button>
+                <button class="btn btn-outline" @click="openMailboxSearch(current)">邮箱搜索</button>
+                <button class="btn btn-primary" @click="threadModal=false">关闭</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function repliesApp() {
+    return {
+        items: [],
+        stats: {},
+        search: '',
+        outcome: '',
+        ownerReply: '',
+        cooperation: '',
+        coopStatus: '',
+        metric: '',
+        minDr: null,
+        minAs: null,
+        hasBody: '',
+        page: 1,
+        perPage: 20,
+        total: 0,
+        totalPages: 1,
+        modal: false,
+        bodyModal: false,
+        threadModal: false,
+        threadLoading: false,
+        coopModal: false,
+        syncingNow: false,
+        backfilling: false,
+        current: null,
+        threadData: null,
+        threadMessages: [],
+        markForm: { outcome: 'valid', notes: '' },
+        // Cooperation modal state — populated by openCoopModal(item).
+        coopRecords: [],
+        coopFormVisible: false,
+        coopForm: {
+            id: null, url: '', anchor_text: '', target_url: '',
+            cooperation_type: '', link_type: '',
+            cooperated_at: '', last_verified_at: '',
+            status: 'live', cost: null, notes: '',
+        },
+        metricForm: {
+            domain: '', ahrefs_dr: null, semrush_as: null, ahrefs_traffic: null,
+            language: '', country: '', niche: '', notes: '',
+            metrics_updated_at: null,
+        },
+
+        async init() {
+            await this.load();
+            await this.loadStats();
+        },
+
+        async load() {
+            const params = new URLSearchParams({ page: this.page, per_page: this.perPage });
+            if (this.search) params.set('search', this.search);
+            if (this.outcome) params.set('outcome', this.outcome);
+            if (this.ownerReply) params.set('owner_reply', this.ownerReply);
+            if (this.cooperation) params.set('cooperation', this.cooperation);
+            if (this.coopStatus) params.set('coop_status', this.coopStatus);
+            if (this.metric) params.set('metric', this.metric);
+            if (this.minDr !== null && this.minDr !== '') params.set('min_dr', this.minDr);
+            if (this.minAs !== null && this.minAs !== '') params.set('min_as', this.minAs);
+            if (this.hasBody) params.set('has_body', this.hasBody);
+            const data = await apiCall('/api/replies/?' + params.toString());
+            this.items = data.items || [];
+            this.total = data.total || 0;
+            this.totalPages = data.total_pages || 1;
+        },
+
+        resetFilters() {
+            this.search = '';
+            this.outcome = '';
+            this.ownerReply = '';
+            this.cooperation = '';
+            this.coopStatus = '';
+            this.metric = '';
+            this.minDr = null;
+            this.minAs = null;
+            this.hasBody = '';
+            this.page = 1;
+            this.load();
+        },
+
+        async loadStats() {
+            this.stats = await apiCall('/api/replies/stats');
+        },
+
+        format(value) {
+            return value ? value.slice(0, 16).replace('T', ' ') : '-';
+        },
+
+        outcomeBadge(outcome) {
+            return {
+                valid: 'badge-completed',
+                pricing: 'badge-running',
+                follow_up: 'badge-warning',
+                invalid: 'badge-stopped',
+                rejected: 'badge-failed',
+                unprocessed: 'badge-pending',
+            }[outcome] || 'badge-pending';
+        },
+
+        ownerReplyLabel(item) {
+            const count = item.owner_reply_count || 0;
+            return count > 0 ? `已回 ${count} 次` : '未回';
+        },
+
+        cooperationLabel(item) {
+            const count = item.cooperation_count || 0;
+            return count > 0 ? `已合作 ${count} 次` : '未合作';
+        },
+
+        async copy(value) {
+            if (!value) return;
+            await navigator.clipboard.writeText(value);
+            toast('已复制', 'success');
+        },
+
+        openMailboxSearch(item) {
+            if (!item.email) return;
+            const query = encodeURIComponent('from:' + item.email);
+            // Route to the right mailbox webmail based on the sending account.
+            // Signal priority (most → least definitive):
+            //   1. auth_method === 'microsoft_graph'  — unambiguous; this is
+            //      OAuth-against-M365. Hosts on these rows can be stale (e.g.
+            //      a Graph sender created with leftover Gmail SMTP defaults),
+            //      so this MUST win over host-based inference.
+            //   2. SMTP / IMAP host  — covers custom-domain M365 that still
+            //      uses password auth (user@company.com via smtp.office365.com)
+            //      where the email domain alone doesn't reveal the provider.
+            //   3. sender email TLD  — last-resort fallback for consumer
+            //      outlook.com / hotmail.com / live.com.
+            const lower = (s) => (s || '').toLowerCase();
+            const auth = lower(item.sender_auth_method);
+            const smtp = lower(item.sender_smtp_host);
+            const imap = lower(item.sender_imap_host);
+            const senderDomain = lower(item.sender_email).split('@')[1] || '';
+            const outlookHosts = /(^|\.)(office365\.com|outlook\.com|outlook\.office\.com|outlook\.office365\.com)$/i;
+            const gmailHosts = /(^|\.)(gmail\.com|googlemail\.com)$/i;
+            let isOutlook = false;
+            if (auth === 'microsoft_graph') {
+                isOutlook = true;
+            } else if (outlookHosts.test(smtp) || outlookHosts.test(imap)) {
+                isOutlook = true;
+            } else if (gmailHosts.test(smtp) || gmailHosts.test(imap)) {
+                isOutlook = false;
+            } else if (/(^|\.)(outlook\.com|hotmail\.com|live\.com|office365\.com)$/i.test(senderDomain)) {
+                isOutlook = true;
+            }
+            // Default to Gmail when no signal flips us to Outlook.
+            const url = isOutlook
+                ? 'https://outlook.office.com/mail/?searchquery=' + query
+                : 'https://mail.google.com/mail/u/0/#search/' + query;
+            window.open(url, '_blank');
+        },
+
+        openMark(item) {
+            this.current = item;
+            this.markForm = {
+                outcome: item.outcome === 'unprocessed' ? 'valid' : item.outcome,
+                notes: item.notes || '',
+            };
+            this.modal = true;
+        },
+
+        openBody(item) {
+            this.current = item;
+            this.bodyModal = true;
+        },
+
+        async openThread(item) {
+            this.current = item;
+            this.threadModal = true;
+            this.threadLoading = true;
+            this.threadData = null;
+            this.threadMessages = [];
+            try {
+                const data = await apiCall(`/api/replies/${item.recipient_id}/messages`);
+                this.threadData = data;
+                this.threadMessages = data.messages || [];
+            } catch (e) {
+                toast('加载回复记录失败: ' + e.message, 'error');
+            } finally {
+                this.threadLoading = false;
+            }
+        },
+
+        copyAllThread() {
+            if (!this.threadMessages.length) return;
+            const text = this.threadMessages.map((msg, idx) => {
+                const header = [
+                    `#${idx + 1}`,
+                    msg.received_at ? this.format(msg.received_at) : '',
+                    msg.from_email || '',
+                    msg.subject || '(无主题)',
+                ].filter(Boolean).join(' | ');
+                return `${header}\n${msg.body_text || msg.snippet || ''}`;
+            }).join('\n\n---\n\n');
+            this.copy(text);
+        },
+
+        async quickMark(item, outcome) {
+            await apiCall('/api/replies/' + item.recipient_id + '/mark', 'POST', {
+                outcome,
+                notes: item.notes || '',
+            });
+            toast('已标记', 'success');
+            await this.load();
+            await this.loadStats();
+        },
+
+        async markOwnerReply(item, delta) {
+            await apiCall('/api/replies/' + item.recipient_id + '/owner-reply', 'POST', { delta });
+            toast(delta > 0 ? '已记录我方回复' : '已撤销一次我方回复', 'success');
+            await this.load();
+            await this.loadStats();
+        },
+
+        async markCooperation(item, delta) {
+            await apiCall('/api/replies/' + item.recipient_id + '/cooperation', 'POST', { delta });
+            toast(delta > 0 ? '已记录一次合作' : '已撤销一次合作', 'success');
+            await this.load();
+            await this.loadStats();
+        },
+
+        // ---- Cooperation detail modal ----
+
+        cooperationTypeLabel(type) {
+            return {
+                guest_post: '投稿',
+                link_insertion: '链接植入',
+                paid_placement: '付费投放',
+                link_exchange: '互换',
+                mention: '品牌提及',
+                other: '其它',
+            }[type] || '-';
+        },
+
+        coopStatusBadge(status) {
+            return {
+                live: 'badge-completed',
+                pending: 'badge-pending',
+                removed: 'badge-stopped',
+                expired: 'badge-warning',
+            }[status] || 'badge-pending';
+        },
+
+        coopStatusLabel(status) {
+            return {
+                live: '已上线',
+                pending: '待发布',
+                removed: '已移除',
+                expired: '已失效',
+            }[status] || status || '-';
+        },
+
+        async openCoopModal(item) {
+            if (!item || !item.contact_id || !item.domain) {
+                toast('该联系人缺少域名/Contact，无法登记合作', 'error');
+                return;
+            }
+            this.current = item;
+            this.coopFormVisible = false;
+            this.resetCoopForm();
+            this.coopModal = true;
+            // Fetch records + domain metric in parallel.
+            try {
+                const [records, metric] = await Promise.all([
+                    apiCall(`/api/cooperations/contact/${item.contact_id}`),
+                    apiCall(`/api/cooperations/domain-metrics/${encodeURIComponent(item.domain)}`),
+                ]);
+                this.coopRecords = records.items || [];
+                this.metricForm = {
+                    domain: metric.domain || item.domain,
+                    ahrefs_dr: metric.ahrefs_dr,
+                    semrush_as: metric.semrush_as,
+                    ahrefs_traffic: metric.ahrefs_traffic,
+                    language: metric.language || '',
+                    country: metric.country || '',
+                    niche: metric.niche || '',
+                    notes: metric.notes || '',
+                    metrics_updated_at: metric.metrics_updated_at,
+                };
+            } catch (e) {
+                toast('加载合作详情失败: ' + e.message, 'error');
+            }
+        },
+
+        async loadCoopRecords() {
+            if (!this.current?.contact_id) return;
+            const data = await apiCall(`/api/cooperations/contact/${this.current.contact_id}`);
+            this.coopRecords = data.items || [];
+        },
+
+        async saveDomainMetric() {
+            if (!this.current?.domain) return;
+            try {
+                const m = await apiCall(
+                    `/api/cooperations/domain-metrics/${encodeURIComponent(this.current.domain)}`,
+                    'PUT', this.metricForm,
+                );
+                this.metricForm.metrics_updated_at = m.metrics_updated_at;
+                toast('域名指标已保存', 'success');
+                // Refresh the row in the main list so DR/AS badges update
+                // without forcing a full reload.
+                this.current.domain_metric = m;
+                this.items = this.items.map(it =>
+                    (it.domain || '').toLowerCase() === (this.current.domain || '').toLowerCase()
+                        ? { ...it, domain_metric: m } : it
+                );
+            } catch (e) {
+                toast('保存失败: ' + e.message, 'error');
+            }
+        },
+
+        resetCoopForm() {
+            this.coopForm = {
+                id: null, url: '', anchor_text: '', target_url: '',
+                cooperation_type: '', link_type: '',
+                cooperated_at: new Date().toISOString().slice(0, 10),
+                last_verified_at: '',
+                status: 'live', cost: null, notes: '',
+            };
+        },
+
+        newCoopForm() {
+            this.resetCoopForm();
+            this.coopFormVisible = true;
+        },
+
+        cancelCoopForm() {
+            this.coopFormVisible = false;
+            this.resetCoopForm();
+        },
+
+        editCoop(rec) {
+            this.coopForm = {
+                id: rec.id,
+                url: rec.url || '',
+                anchor_text: rec.anchor_text || '',
+                target_url: rec.target_url || '',
+                cooperation_type: rec.cooperation_type || '',
+                link_type: rec.link_type || '',
+                cooperated_at: rec.cooperated_at || '',
+                last_verified_at: rec.last_verified_at || '',
+                status: rec.status || 'live',
+                cost: rec.cost,
+                notes: rec.notes || '',
+            };
+            this.coopFormVisible = true;
+        },
+
+        async saveCoop() {
+            if (!this.current?.contact_id) return;
+            const body = { ...this.coopForm };
+            // Strip empty strings — service treats them as None.
+            try {
+                if (body.id) {
+                    await apiCall(`/api/cooperations/${body.id}`, 'PUT', body);
+                    toast('合作记录已更新', 'success');
+                } else {
+                    body.recipient_id = this.current.recipient_id;
+                    await apiCall(`/api/cooperations/contact/${this.current.contact_id}`, 'POST', body);
+                    toast('合作记录已新增', 'success');
+                }
+                this.coopFormVisible = false;
+                this.resetCoopForm();
+                await this.loadCoopRecords();
+                await this.load();
+                await this.loadStats();
+            } catch (e) {
+                toast('保存失败: ' + e.message, 'error');
+            }
+        },
+
+        async deleteCoop(rec) {
+            if (!confirm(`删除合作记录 #${rec.id}？此操作不可撤销。`)) return;
+            try {
+                await apiCall(`/api/cooperations/${rec.id}`, 'DELETE');
+                toast('已删除', 'success');
+                await this.loadCoopRecords();
+                await this.load();
+                await this.loadStats();
+            } catch (e) {
+                toast('删除失败: ' + e.message, 'error');
+            }
+        },
+
+        async saveMark() {
+            if (!this.current) return;
+            await apiCall('/api/replies/' + this.current.recipient_id + '/mark', 'POST', this.markForm);
+            this.modal = false;
+            toast('已保存', 'success');
+            await this.load();
+            await this.loadStats();
+        },
+
+        async syncRepliesNow() {
+            if (!confirm('将立即执行一次邮箱回复同步，抓取新的回复和退信。继续吗？')) return;
+            this.syncingNow = true;
+            try {
+                const res = await apiCall('/api/replies/sync-now', 'POST');
+                toast(
+                    `同步完成：扫描 ${res.messages || 0} 封，新增回复 ${res.replies || 0} 封，退信 ${res.bounces || 0} 封`,
+                    'success',
+                    5000
+                );
+                await this.load();
+                await this.loadStats();
+            } catch (e) {
+                toast('同步失败：' + e.message, 'error', 5000);
+            } finally {
+                this.syncingNow = false;
+            }
+        },
+
+        async backfillBodies() {
+            if (!confirm('将重新扫描近期收件箱，只为已经进入工作台的回复补全正文。它不会抓取新的回复。继续吗？')) return;
+            this.backfilling = true;
+            try {
+                const res = await apiCall('/api/replies/backfill-bodies', 'POST');
+                toast(`正文补全完成：检查 ${res.checked || 0} 封，新增 ${res.saved || 0} 封`, 'success', 5000);
+                await this.load();
+            } catch (e) {
+                toast('补全失败：' + e.message, 'error', 5000);
+            } finally {
+                this.backfilling = false;
+            }
+        },
+
+        exportCsv(domainsOnly) {
+            const params = new URLSearchParams();
+            if (this.search) params.set('search', this.search);
+            if (this.outcome) params.set('outcome', this.outcome);
+            if (this.ownerReply) params.set('owner_reply', this.ownerReply);
+            if (this.cooperation) params.set('cooperation', this.cooperation);
+            if (this.coopStatus) params.set('coop_status', this.coopStatus);
+            if (this.metric) params.set('metric', this.metric);
+            if (this.minDr !== null && this.minDr !== '') params.set('min_dr', this.minDr);
+            if (this.minAs !== null && this.minAs !== '') params.set('min_as', this.minAs);
+            if (this.hasBody) params.set('has_body', this.hasBody);
+            if (domainsOnly) params.set('domains_only', 'true');
+            window.location.href = '/api/replies/export?' + params.toString();
+        },
+    };
+}
+</script>
+{% endblock %}

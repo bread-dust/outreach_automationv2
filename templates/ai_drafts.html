@@ -1,0 +1,667 @@
+{% extends "base.html" %}
+{% set active_page = "ai_drafts" %}
+{% block title %}AI Drafts{% endblock %}
+{% block content %}
+<div x-data="aiDraftsPage()" x-init="init()">
+    <div class="card-header" style="margin-bottom:16px">
+        <h2>AI Drafts</h2>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;padding:16px">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <label class="form-label" style="margin:0;white-space:nowrap">Plan</label>
+            <select class="form-select" style="width:320px" x-model="selectedPlanId" @change="onPlanChange()">
+                <option value="">-- Select Plan --</option>
+                <template x-for="p in plans" :key="p.id">
+                    <option :value="p.id" x-text="p.name + ' [' + p.status + ']'"></option>
+                </template>
+            </select>
+            <template x-if="plan">
+                <div style="display:flex;align-items:center;gap:16px;font-size:13px;color:var(--text-muted)">
+                    <span>Site: <strong x-text="plan.site_name || '-'"></strong></span>
+                    <span>Status: <span class="badge" x-text="plan.status"></span></span>
+                    <span>Progress: <strong x-text="plan.sent_count + '/' + plan.total_recipients"></strong></span>
+                </div>
+            </template>
+        </div>
+    </div>
+
+    <template x-if="selectedPlanId">
+        <div>
+            <template x-if="plan && isPlanGenerating(plan.status)">
+                <div class="card" style="margin-bottom:16px;padding:16px;background:#fff8e1">
+                    <div style="display:flex;align-items:center;justify-content:space-between">
+                        <div style="display:flex;align-items:center;gap:12px">
+                            <div class="spinner" style="width:20px;height:20px;border:3px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:spin 1s linear infinite"></div>
+                            <span>Generating AI drafts (<span x-text="drafts.length"></span> ready). Refreshing every 5s.</span>
+                        </div>
+                        <button class="btn btn-sm btn-outline" style="color:#c62828;border-color:#c62828" @click="cancelGenerate()">Cancel</button>
+                    </div>
+                </div>
+            </template>
+
+            <div class="stats-row" style="margin-bottom:16px">
+                <div class="stat-card">
+                    <div class="stat-value" x-text="drafts.length"></div>
+                    <div class="stat-label">Visible Drafts</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" x-text="countPassing()"></div>
+                    <div class="stat-label">Quality Pass</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" x-text="countNeedsWork()"></div>
+                    <div class="stat-label">Needs Work</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" x-text="averageQuality()"></div>
+                    <div class="stat-label">Avg Score</div>
+                </div>
+            </div>
+
+            <div class="card" style="margin-bottom:0;border-bottom:none;border-radius:8px 8px 0 0">
+                <div class="toolbar">
+                    <select class="form-select" style="width:180px" x-model="statusFilter" @change="loadDrafts()">
+                        <option value="">All Statuses</option>
+                        <option :value="status.pending" x-text="status.pending"></option>
+                        <option :value="status.generated" x-text="status.generated"></option>
+                        <option :value="status.edited" x-text="status.edited"></option>
+                        <option :value="status.approved" x-text="status.approved"></option>
+                        <option :value="status.sent" x-text="status.sent"></option>
+                        <option :value="status.discarded" x-text="status.discarded"></option>
+                    </select>
+                    <span class="spacer"></span>
+                    <template x-if="plan && canGenerate(plan.status)">
+                        <button class="btn btn-primary" @click="generateDrafts()" :disabled="generating">
+                            <span x-show="!generating">Generate Drafts</span>
+                            <span x-show="generating">Generating...</span>
+                        </button>
+                    </template>
+                    <button class="btn btn-success" @click="approveAll()" x-show="drafts.some(d => reviewable(d.status))">
+                        Approve Eligible
+                    </button>
+                    <button class="btn btn-danger"
+                        @click="deleteSelectedUnapprovable()"
+                        x-show="selectedDraftIds.length > 0">
+                        Delete Selected Domains (<span x-text="selectedDraftIds.length"></span>)
+                    </button>
+                </div>
+            </div>
+
+            <div class="card" style="border-radius:0 0 8px 8px">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th style="width:36px">
+                                <input type="checkbox"
+                                    :checked="deletableDrafts().length > 0 && selectedDraftIds.length === deletableDrafts().length"
+                                    @change="toggleSelectAllDeletable($event.target.checked)"
+                                    :disabled="deletableDrafts().length === 0">
+                            </th>
+                            <th>Email</th>
+                            <th>Domain</th>
+                            <th>Playbook</th>
+                            <th>Subject</th>
+                            <th>Score</th>
+                            <th>CTA</th>
+                            <th>Status</th>
+                            <th>Version</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <template x-for="d in drafts" :key="d.id">
+                            <tr>
+                                <td>
+                                    <input type="checkbox"
+                                        x-show="canDeleteDomain(d)"
+                                        :value="d.id"
+                                        x-model="selectedDraftIds">
+                                </td>
+                                <td x-text="d.contact_email" style="font-size:12px"></td>
+                                <td x-text="d.contact_domain" style="font-size:12px"></td>
+                                <td><span class="badge" :class="playbookBadge(d.playbook_type)" x-text="playbookLabel(d.playbook_type)"></span></td>
+                                <td :title="d.subject" x-text="shortText(d.subject, 42)" style="font-size:12px"></td>
+                                <td><span class="badge" :class="qualityBadge(d.quality_score)" x-text="d.quality_score ?? '-'"></span></td>
+                                <td x-text="d.cta_used || d.recommended_cta || '-'" style="font-size:12px"></td>
+                                <td><span class="badge" :class="draftBadge(d.status)" x-text="d.status" style="font-size:11px"></span></td>
+                                <td x-text="'v' + d.version + (d.version_count > 1 ? ' (' + d.version_count + ')' : '')" style="font-size:12px"></td>
+                                <td class="actions" style="white-space:nowrap">
+                                    <button class="btn btn-sm btn-outline" @click="viewDraft(d.id)">View</button>
+                                    <template x-if="reviewable(d.status)">
+                                        <span>
+                                            <button class="btn btn-sm btn-success"
+                                                :disabled="!d.quality_pass"
+                                                :title="d.quality_pass ? '' : 'Quality score is below approval threshold'"
+                                                @click="approveSingle(d.id)">Approve</button>
+                                            <button class="btn btn-sm btn-warning" @click="regenDraft(d.id)">Regenerate</button>
+                                        </span>
+                                    </template>
+                                    <template x-if="canDeleteDomain(d)">
+                                        <button class="btn btn-sm btn-danger" @click="deleteDraftDomain(d)">Delete Domain</button>
+                                    </template>
+                                    <template x-if="d.version_count > 1">
+                                        <button class="btn btn-sm btn-outline" @click="showVersions(d.id)">History</button>
+                                    </template>
+                                </td>
+                            </tr>
+                        </template>
+                    </tbody>
+                </table>
+                <div class="empty-state" x-show="drafts.length === 0">
+                    <p>No drafts</p>
+                </div>
+            </div>
+        </div>
+    </template>
+
+    <div class="empty-state" x-show="!selectedPlanId" style="margin-top:40px">
+        <p>Select a plan to review drafts.</p>
+    </div>
+
+    <div class="modal-overlay" x-show="showModal" x-cloak @click.self="showModal = false">
+        <div class="modal" style="width:920px;max-height:90vh;overflow-y:auto">
+            <div class="modal-title" style="display:flex;justify-content:space-between;align-items:center">
+                <span>Draft Detail <span class="badge" :class="draftBadge(detail.status)" x-text="detail.status" style="font-size:12px;margin-left:8px"></span></span>
+                <label style="font-size:13px;cursor:pointer"><input type="checkbox" x-model="editMode"> Edit Mode</label>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:13px;margin-bottom:16px;color:var(--text-muted)">
+                <div>Email: <strong x-text="detail.contact_email || '-'"></strong></div>
+                <div>Domain: <strong x-text="detail.contact_domain || '-'"></strong></div>
+                <div>Language: <strong x-text="detail.language || '-'"></strong></div>
+                <div>Version: <strong x-text="'v' + (detail.version || 1)"></strong></div>
+                <div>Playbook: <strong x-text="playbookLabel(detail.generation_params?.playbook_type)"></strong></div>
+                <div>Model: <strong x-text="detail.model_used || '-'"></strong></div>
+                <div>Score: <strong x-text="detail.quality_score ?? '-'"></strong></div>
+                <div>CTA: <strong x-text="detail.cta_used || detail.generation_params?.recommended_cta || '-'"></strong></div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Subject</label>
+                <template x-if="editMode">
+                    <input class="form-input" x-model="editForm.subject">
+                </template>
+                <template x-if="!editMode">
+                    <div style="padding:8px 12px;background:#f8f9fa;border-radius:6px;font-size:14px" x-text="detail.subject"></div>
+                </template>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Body</label>
+                <template x-if="editMode">
+                    <textarea class="form-textarea" x-model="editForm.body_html" rows="12" style="font-family:monospace;font-size:12px"></textarea>
+                </template>
+                <template x-if="!editMode">
+                    <div style="padding:12px;background:#f8f9fa;border-radius:6px;border:1px solid var(--border);max-height:350px;overflow-y:auto" x-html="detail.body_html"></div>
+                </template>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+                <div class="form-group" x-show="detail.draft_strategy_reason">
+                    <label class="form-label">Strategy Reason</label>
+                    <div class="info-box" x-text="detail.draft_strategy_reason"></div>
+                </div>
+                <div class="form-group" x-show="detail.observation_used">
+                    <label class="form-label">Observation Used</label>
+                    <div class="info-box" x-text="detail.observation_used"></div>
+                </div>
+                <div class="form-group" x-show="detail.why_money_is_or_is_not_mentioned">
+                    <label class="form-label">Money Mention Logic</label>
+                    <div class="info-box" x-text="detail.why_money_is_or_is_not_mentioned"></div>
+                </div>
+                <div class="form-group" x-show="detail.why_guest_post_is_or_is_not_mentioned">
+                    <label class="form-label">Guest Post Logic</label>
+                    <div class="info-box" x-text="detail.why_guest_post_is_or_is_not_mentioned"></div>
+                </div>
+            </div>
+
+            <div class="form-group" x-show="detail.quality_flags && detail.quality_flags.length">
+                <label class="form-label">Quality Flags</label>
+                <div style="display:flex;flex-wrap:wrap;gap:6px">
+                    <template x-for="flag in (detail.quality_flags || [])" :key="flag">
+                        <span class="badge" :class="flag.startsWith('forbidden') || flag === 'hard_fail' ? 'badge-failed' : 'badge-blue'" x-text="flag"></span>
+                    </template>
+                </div>
+            </div>
+
+            <div class="form-group" x-show="detail.research_summary">
+                <label class="form-label">AI Summary</label>
+                <div class="info-box" x-text="detail.research_summary"></div>
+            </div>
+
+            <div class="form-group" x-show="detail.source_urls && detail.source_urls.length">
+                <label class="form-label">Source URLs</label>
+                <div style="font-size:12px">
+                    <template x-for="url in (detail.source_urls || [])" :key="url">
+                        <div><a :href="url" target="_blank" x-text="url" style="color:var(--primary);word-break:break-all"></a></div>
+                    </template>
+                </div>
+            </div>
+
+            <div class="form-group" x-show="detail.generation_params">
+                <label class="form-label">Generation Snapshot</label>
+                <div class="info-box" style="font-family:monospace;white-space:pre-wrap" x-text="JSON.stringify(detail.generation_params || {}, null, 2)"></div>
+            </div>
+
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showModal = false">Close</button>
+                <template x-if="editMode">
+                    <button class="btn btn-primary" @click="saveDraft()">Save</button>
+                </template>
+                <template x-if="reviewable(detail.status)">
+                    <span style="display:flex;gap:8px">
+                        <button class="btn btn-danger"
+                            x-show="canDeleteDomain(detail)"
+                            @click="deleteDraftDomain(detail)">Delete Domain</button>
+                        <button class="btn btn-warning" @click="regenFromModal()">Regenerate</button>
+                        <button class="btn btn-success"
+                            :disabled="!detail.quality_pass"
+                            :title="detail.quality_pass ? '' : 'Quality score is below approval threshold'"
+                            @click="approveFromModal()">Approve</button>
+                    </span>
+                </template>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" x-show="showVersionModal" x-cloak @click.self="showVersionModal = false">
+        <div class="modal" style="width:760px">
+            <div class="modal-title">Version History</div>
+            <table class="data-table" style="font-size:12px">
+                <thead>
+                    <tr>
+                        <th>Version</th>
+                        <th>Subject</th>
+                        <th>Angle</th>
+                        <th>Score</th>
+                        <th>Status</th>
+                        <th>Edited</th>
+                        <th>Model</th>
+                        <th>Created</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="v in versions" :key="v.id">
+                        <tr>
+                            <td x-text="'v' + v.version"></td>
+                            <td :title="v.subject" x-text="shortText(v.subject, 28)"></td>
+                            <td x-text="v.angle_label || '-'"></td>
+                            <td x-text="v.quality_score ?? '-'"></td>
+                            <td><span class="badge" :class="draftBadge(v.status)" x-text="v.status" style="font-size:11px"></span></td>
+                            <td x-text="v.edited_by_human ? 'Yes' : 'No'"></td>
+                            <td x-text="v.model_used || '-'"></td>
+                            <td x-text="formatDT(v.created_at)"></td>
+                            <td><button class="btn btn-sm btn-outline" @click="viewDraft(v.id)">View</button></td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="showVersionModal = false">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<style>
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinner { display: inline-block; }
+    .info-box {
+        padding: 10px 12px;
+        background: #f8f9fa;
+        border-radius: 6px;
+        font-size: 13px;
+        color: var(--text-muted);
+        line-height: 1.6;
+    }
+</style>
+
+<script>
+    function aiDraftsPage() {
+        return {
+            status: {
+                pending: '\u5f85\u751f\u6210',
+                generated: '\u5df2\u751f\u6210\u5f85\u5ba1\u6838',
+                edited: '\u5df2\u4eba\u5de5\u4fee\u6539',
+                approved: '\u5df2\u6279\u51c6\u5f85\u53d1\u9001',
+                sent: '\u5df2\u53d1\u9001',
+                discarded: '\u5df2\u5e9f\u5f03',
+            },
+            planStatus: {
+                draft: '\u8349\u7a3f',
+                review: '\u5f85\u5ba1\u6838',
+                generating: '\u751f\u6210\u4e2d',
+                error: '\u5f02\u5e38',
+            },
+            plans: [],
+            selectedPlanId: '',
+            plan: null,
+            drafts: [],
+            selectedDraftIds: [],
+            statusFilter: '',
+            generating: false,
+            pollTimer: null,
+            showModal: false,
+            detail: {},
+            editMode: false,
+            editForm: { subject: '', body_html: '' },
+            showVersionModal: false,
+            versions: [],
+
+            async init() {
+                await this.loadPlans();
+                const params = new URLSearchParams(window.location.search);
+                const pid = params.get('plan_id');
+                if (pid) {
+                    this.selectedPlanId = pid;
+                    await this.onPlanChange();
+                }
+            },
+
+            isPlanGenerating(status) {
+                return status === this.planStatus.generating;
+            },
+
+            canGenerate(status) {
+                return [this.planStatus.draft, this.planStatus.review, this.planStatus.error].includes(status);
+            },
+
+            reviewable(status) {
+                return [this.status.generated, this.status.edited].includes(status);
+            },
+
+            canDeleteDomain(draft) {
+                return draft && this.reviewable(draft.status) && !draft.quality_pass;
+            },
+
+            deletableDrafts() {
+                return this.drafts.filter(d => this.canDeleteDomain(d));
+            },
+
+            toggleSelectAllDeletable(checked) {
+                this.selectedDraftIds = checked ? this.deletableDrafts().map(d => d.id) : [];
+            },
+
+            async loadPlans() {
+                try {
+                    this.plans = await apiCall('/api/plans');
+                } catch (e) {
+                    toast('Failed to load plans', 'error');
+                }
+            },
+
+            async onPlanChange() {
+                this.stopPolling();
+                if (!this.selectedPlanId) {
+                    this.plan = null;
+                    this.drafts = [];
+                    return;
+                }
+                await this.loadPlanDetail();
+                await this.loadDrafts();
+                this.startPollingIfNeeded();
+            },
+
+            async loadPlanDetail() {
+                try {
+                    this.plan = await apiCall('/api/plans/' + this.selectedPlanId);
+                } catch (e) {
+                    toast('Failed to load plan detail', 'error');
+                }
+            },
+
+            async loadDrafts() {
+                if (!this.selectedPlanId) return;
+                try {
+                    let url = '/api/ai-drafts/plan/' + this.selectedPlanId;
+                    if (this.statusFilter) url += '?status=' + encodeURIComponent(this.statusFilter);
+                    this.drafts = await apiCall(url);
+                    const valid = new Set(this.deletableDrafts().map(d => String(d.id)));
+                    this.selectedDraftIds = this.selectedDraftIds.filter(id => valid.has(String(id)));
+                } catch (e) {
+                    toast('Failed to load drafts', 'error');
+                }
+            },
+
+            startPollingIfNeeded() {
+                if (this.plan && this.isPlanGenerating(this.plan.status)) {
+                    this.pollTimer = setInterval(async () => {
+                        await this.loadPlanDetail();
+                        await this.loadDrafts();
+                        if (this.plan && !this.isPlanGenerating(this.plan.status)) {
+                            this.stopPolling();
+                            this.generating = false;
+                            toast('Draft generation finished', 'success');
+                        }
+                    }, 5000);
+                }
+            },
+
+            stopPolling() {
+                if (this.pollTimer) {
+                    clearInterval(this.pollTimer);
+                    this.pollTimer = null;
+                }
+            },
+
+            averageQuality() {
+                if (!this.drafts.length) return 0;
+                const values = this.drafts.filter(d => typeof d.quality_score === 'number').map(d => d.quality_score);
+                if (!values.length) return 0;
+                return Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+            },
+
+            countPassing() {
+                return this.drafts.filter(d => d.quality_pass).length;
+            },
+
+            countNeedsWork() {
+                return this.drafts.filter(d => typeof d.quality_score === 'number' && !d.quality_pass).length;
+            },
+
+            shortText(text, maxLen) {
+                const value = text || '';
+                return value.length > maxLen ? value.substring(0, maxLen) + '...' : value;
+            },
+
+            playbookLabel(type) {
+                const map = {
+                    business_collab: 'Business',
+                    exploratory: 'Exploratory',
+                    direct_submit: 'Direct Submit',
+                    reject: 'Reject',
+                    manual_review: 'Manual Review',
+                };
+                return map[type] || (type || '-');
+            },
+
+            playbookBadge(type) {
+                const map = {
+                    business_collab: 'badge-completed',
+                    exploratory: 'badge-blue',
+                    direct_submit: 'badge-warning',
+                    reject: 'badge-failed',
+                    manual_review: 'badge-paused',
+                };
+                return map[type] || 'badge-pending';
+            },
+
+            qualityBadge(score) {
+                if (score == null) return 'badge-pending';
+                if (score >= 85) return 'badge-completed';
+                if (score >= 75) return 'badge-blue';
+                if (score >= 60) return 'badge-warning';
+                return 'badge-failed';
+            },
+
+            draftBadge(status) {
+                const map = {
+                    [this.status.pending]: 'badge-pending',
+                    [this.status.generated]: 'badge-running',
+                    [this.status.edited]: 'badge-paused',
+                    [this.status.approved]: 'badge-completed',
+                    [this.status.sent]: 'badge-sent',
+                    [this.status.discarded]: 'badge-stopped',
+                };
+                return map[status] || 'badge-pending';
+            },
+
+            formatDT(iso) {
+                if (!iso) return '-';
+                return new Date(iso).toLocaleString('zh-CN');
+            },
+
+            async generateDrafts() {
+                if (!confirm('Generate AI drafts for this plan?')) return;
+                this.generating = true;
+                try {
+                    await apiCall('/api/ai-drafts/plan/' + this.selectedPlanId + '/generate', 'POST');
+                    toast('Draft generation started', 'success');
+                    await this.loadPlanDetail();
+                    this.startPollingIfNeeded();
+                } catch (e) {
+                    toast('Failed to start generation: ' + e.message, 'error');
+                    this.generating = false;
+                }
+            },
+
+            async cancelGenerate() {
+                if (!confirm('Cancel draft generation? The plan will be set to error status.')) return;
+                try {
+                    await apiCall('/api/ai-drafts/plan/' + this.selectedPlanId + '/cancel-generate', 'POST');
+                    toast('Generation cancelled', 'success');
+                    this.stopPolling();
+                    this.generating = false;
+                    await this.loadPlanDetail();
+                    await this.loadDrafts();
+                } catch (e) {
+                    toast('Cancel failed: ' + e.message, 'error');
+                }
+            },
+
+            async approveAll() {
+                if (!confirm('Approve all quality-passing drafts?')) return;
+                try {
+                    const res = await apiCall('/api/ai-drafts/plan/' + this.selectedPlanId + '/approve-all', 'POST');
+                    toast(res.message, 'success');
+                    await this.loadDrafts();
+                } catch (e) {
+                    toast('Bulk approval failed: ' + e.message, 'error');
+                }
+            },
+
+            async deleteDraftDomain(draft) {
+                if (!this.canDeleteDomain(draft)) return;
+                const msg = `Delete domain ${draft.contact_domain} and all active contacts on that domain?`;
+                if (!confirm(msg)) return;
+                try {
+                    const res = await apiCall('/api/ai-drafts/' + draft.id + '/delete-domain', 'POST');
+                    toast(res.message || 'Domain deleted', 'success');
+                    this.selectedDraftIds = this.selectedDraftIds.filter(id => String(id) !== String(draft.id));
+                    if (this.showModal && String(this.detail.id) === String(draft.id)) {
+                        this.showModal = false;
+                    }
+                    await this.loadPlanDetail();
+                    await this.loadDrafts();
+                } catch (e) {
+                    toast('Delete failed: ' + e.message, 'error');
+                }
+            },
+
+            async deleteSelectedUnapprovable() {
+                const ids = this.selectedDraftIds.map(id => Number(id)).filter(Boolean);
+                if (!ids.length) return;
+                if (!confirm(`Delete domains and active contacts for ${ids.length} selected unapprovable drafts?`)) return;
+                try {
+                    const res = await apiCall(
+                        '/api/ai-drafts/plan/' + this.selectedPlanId + '/delete-unapprovable-domains',
+                        'POST',
+                        { draft_ids: ids }
+                    );
+                    toast(res.message || 'Domains deleted', 'success');
+                    this.selectedDraftIds = [];
+                    await this.loadPlanDetail();
+                    await this.loadDrafts();
+                } catch (e) {
+                    toast('Bulk delete failed: ' + e.message, 'error');
+                }
+            },
+
+            async viewDraft(id) {
+                try {
+                    this.detail = await apiCall('/api/ai-drafts/' + id);
+                    this.editMode = false;
+                    this.editForm = { subject: this.detail.subject || '', body_html: this.detail.body_html || '' };
+                    this.showModal = true;
+                } catch (e) {
+                    toast('Failed to load draft', 'error');
+                }
+            },
+
+            async saveDraft() {
+                try {
+                    await apiCall('/api/ai-drafts/' + this.detail.id, 'PUT', this.editForm);
+                    toast('Draft saved', 'success');
+                    await this.viewDraft(this.detail.id);
+                    await this.loadDrafts();
+                    this.editMode = false;
+                } catch (e) {
+                    toast('Failed to save draft: ' + e.message, 'error');
+                }
+            },
+
+            async approveSingle(id) {
+                try {
+                    await apiCall('/api/ai-drafts/' + id + '/approve', 'POST');
+                    toast('Draft approved', 'success');
+                    await this.loadDrafts();
+                    if (this.showModal && this.detail.id === id) {
+                        await this.viewDraft(id);
+                    }
+                } catch (e) {
+                    toast('Approval failed: ' + e.message, 'error');
+                }
+            },
+
+            async approveFromModal() {
+                await this.approveSingle(this.detail.id);
+            },
+
+            async regenDraft(id) {
+                if (!confirm('Regenerate this draft? The current version will be discarded.')) return;
+                try {
+                    const res = await apiCall('/api/ai-drafts/' + id + '/regenerate', 'POST');
+                    toast(res.message, 'success');
+                    await this.loadDrafts();
+                } catch (e) {
+                    toast('Regeneration failed: ' + e.message, 'error');
+                }
+            },
+
+            async regenFromModal() {
+                if (!confirm('Regenerate this draft? The current version will be discarded.')) return;
+                try {
+                    const res = await apiCall('/api/ai-drafts/' + this.detail.id + '/regenerate', 'POST');
+                    toast(res.message, 'success');
+                    this.showModal = false;
+                    await this.loadDrafts();
+                    await this.viewDraft(res.draft_id);
+                } catch (e) {
+                    toast('Regeneration failed: ' + e.message, 'error');
+                }
+            },
+
+            async showVersions(draftId) {
+                try {
+                    this.versions = await apiCall('/api/ai-drafts/' + draftId + '/versions');
+                    this.showVersionModal = true;
+                } catch (e) {
+                    toast('Failed to load version history', 'error');
+                }
+            },
+        };
+    }
+</script>
+{% endblock %}

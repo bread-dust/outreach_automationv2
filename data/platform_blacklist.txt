@@ -1,0 +1,70 @@
+# Platform Blacklist for Domain Fitness Screening
+# Domains listed here will be skipped entirely during crawl import.
+# One domain per line. Lines starting with # are comments.
+# Subdomain matching is automatic: listing "reddit.com" also blocks "old.reddit.com".
+
+# --- E-commerce / Marketplace ---
+amazon.com
+amazon.co.uk
+amazon.de
+amazon.fr
+amazon.co.jp
+ebay.com
+etsy.com
+aliexpress.com
+alibaba.com
+walmart.com
+wayfair.com
+target.com
+wish.com
+shopee.com
+lazada.com
+temu.com
+
+# --- Social Media ---
+facebook.com
+twitter.com
+x.com
+instagram.com
+linkedin.com
+pinterest.com
+tiktok.com
+youtube.com
+tumblr.com
+snapchat.com
+
+# --- Forums / UGC / Community ---
+reddit.com
+quora.com
+medium.com
+zhihu.com
+tieba.baidu.com
+discourse.org
+stackexchange.com
+stackoverflow.com
+
+# --- Wiki / Knowledge ---
+wikipedia.org
+wikihow.com
+fandom.com
+wikia.com
+
+# --- Developer / Code Hosting ---
+github.com
+gitlab.com
+bitbucket.org
+
+# --- Document / File Hosting ---
+docs.google.com
+drive.google.com
+dropbox.com
+scribd.com
+slideshare.net
+
+# --- Coupon / Deal Aggregators ---
+retailmenot.com
+coupons.com
+groupon.com
+slickdeals.net
+dealsplus.com
+honey.com

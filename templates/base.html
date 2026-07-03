@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}邮箱采集与邮件外链系统{% endblock %}</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <script src="/static/js/app.js?v=2" defer></script>
+    <script defer src="https://unpkg.com/alpinejs@3.13.3/dist/cdn.min.js"></script>
+    {% block head %}{% endblock %}
+</head>
+
+<body>
+    <div class="app-layout">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="sidebar-brand">AI 外链系统</div>
+            <nav class="sidebar-nav">
+                <a href="/" class="{% if active_page == 'home' %}active{% endif %}">
+                    <span class="icon">&#9776;</span> 总览
+                </a>
+                <a href="/crawl" class="{% if active_page == 'crawl' %}active{% endif %}">
+                    <span class="icon">&#128269;</span> 域名抓取
+                </a>
+                <a href="/staged" class="{% if active_page == 'staged' %}active{% endif %}">
+                    <span class="icon">&#128203;</span> 未收录池
+                </a>
+                <a href="/contacts" class="{% if active_page == 'contacts' %}active{% endif %}">
+                    <span class="icon">&#128231;</span> 正式邮箱库
+                </a>
+                <a href="/senders" class="{% if active_page == 'senders' %}active{% endif %}">
+                    <span class="icon">&#128233;</span> 发件邮箱
+                </a>
+                <a href="/sites" class="{% if active_page == 'sites' %}active{% endif %}">
+                    <span class="icon">&#127760;</span> 站点管理
+                </a>
+                <a href="/email-templates" class="{% if active_page == 'templates' %}active{% endif %}">
+                    <span class="icon">&#128196;</span> 邮件模板
+                </a>
+                <a href="/ai-research" class="{% if active_page == 'ai_research' %}active{% endif %}">
+                    <span class="icon">&#129302;</span> AI 研究
+                </a>
+                <a href="/plans" class="{% if active_page == 'plans' %}active{% endif %}">
+                    <span class="icon">&#128640;</span> 邮件计划
+                </a>
+                <a href="/ai-drafts" class="{% if active_page == 'ai_drafts' %}active{% endif %}">
+                    <span class="icon">&#9997;</span> AI 草稿
+                </a>
+                <a href="/replies" class="{% if active_page == 'replies' %}active{% endif %}">
+                    <span class="icon">&#128172;</span> 回复工作台
+                </a>
+                <a href="/blocklist" class="{% if active_page == 'blocklist' %}active{% endif %}">
+                    <span class="icon">&#128683;</span> 忽略名单
+                </a>
+                <a href="/cloud-sync" class="{% if active_page == 'cloud_sync' %}active{% endif %}">
+                    <span class="icon">&#9729;</span> 云端同步
+                </a>
+                <a href="/settings" class="{% if active_page == 'settings' %}active{% endif %}">
+                    <span class="icon">&#9881;</span> 系统设置
+                </a>
+            </nav>
+        </aside>
+
+        <!-- Main -->
+        <main class="main-content">
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+    {% block scripts %}{% endblock %}
+</body>
+
+</html>

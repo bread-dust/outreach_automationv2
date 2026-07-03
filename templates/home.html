@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% set active_page = "home" %}
+{% block title %}总览 - 邮件外链系统{% endblock %}
+{% block content %}
+<h2 style="margin-bottom: 20px;">系统总览</h2>
+<div class="stats-row" x-data="dashboard()" x-init="load()">
+    <div class="stat-card">
+        <div class="stat-value" x-text="stats.total_contacts">-</div>
+        <div class="stat-label">正式联系人</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value" x-text="stats.staged_count">-</div>
+        <div class="stat-label">待审核</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value" x-text="stats.plans_running">-</div>
+        <div class="stat-label">运行中计划</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value" x-text="stats.sent_total">-</div>
+        <div class="stat-label">已发出未回复收件人数</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value" x-text="stats.sent_success_domain_total">-</div>
+        <div class="stat-label">发送成功域名数</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value" x-text="stats.replied_total">-</div>
+        <div class="stat-label">已回复收件人数</div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header"><span class="card-title">最近事件</span></div>
+    <div id="recent-events" hx-get="/api/events?limit=20" hx-trigger="load" hx-swap="innerHTML">
+        <div class="empty-state">
+            <p>加载中...</p>
+        </div>
+    </div>
+</div>
+
+<script>
+    function dashboard() {
+        return {
+            stats: {
+                total_contacts: '-',
+                staged_count: '-',
+                plans_running: '-',
+                sent_total: '-',
+                sent_success_domain_total: '-',
+                replied_total: '-'
+            },
+            async load() {
+                try {
+                    this.stats = await apiCall('/api/events/stats');
+                } catch (e) { console.error(e); }
+            }
+        };
+    }
+</script>
+{% endblock %}

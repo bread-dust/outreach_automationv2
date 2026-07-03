@@ -1,0 +1,471 @@
+{% extends "base.html" %}
+{% set active_page = "staged" %}
+
+{% block title %}未收录池 - 邮件外链系统{% endblock %}
+
+{% block content %}
+<div x-data="stagedApp()" x-init="init()">
+    <h1 style="margin-bottom: 1rem;">未收录池</h1>
+
+    <!-- Stats -->
+    <div class="stats-row" style="display:flex; gap:1rem; margin-bottom:1.5rem;">
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.total || 0"></div>
+            <div class="stat-label">总邮箱数</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.domain_total || 0"></div>
+            <div class="stat-label">总域名数</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.pending || 0"></div>
+            <div class="stat-label">待审核邮箱</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.pending_domain_total || 0"></div>
+            <div class="stat-label">待审核域名</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.approved || 0"></div>
+            <div class="stat-label">已收录邮箱</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.approved_domain_total || 0"></div>
+            <div class="stat-label">已收录域名</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.rejected || 0"></div>
+            <div class="stat-label">已拒绝邮箱</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value" x-text="stats.rejected_domain_total || 0"></div>
+            <div class="stat-label">已拒绝域名</div>
+        </div>
+    </div>
+
+    <!-- Toolbar -->
+    <div class="toolbar">
+        <input type="text" class="form-input" placeholder="搜索邮箱/域名..." x-model="search"
+            @keyup.enter="loadData()" style="flex:1; min-width:200px;">
+        <select class="form-select" x-model="statusFilter" @change="page=1; loadData()" style="width:120px;">
+            <option value="">全部状态</option>
+            <option value="pending">待审核</option>
+            <option value="approved">已收录</option>
+            <option value="rejected">已拒绝</option>
+        </select>
+        <select class="form-select" x-model="validationFilter" @change="page=1; loadData()" style="width:120px;">
+            <option value="">全部校验</option>
+            <option value="可发">可发</option>
+            <option value="谨慎">谨慎</option>
+            <option value="不建议">不建议</option>
+            <option value="无效">无效</option>
+        </select>
+        <select class="form-select" x-model="fitnessFilter" @change="page=1; loadData()" style="width:120px;">
+            <option value="">全部适配</option>
+            <option value="fit">适合</option>
+            <option value="maybe">待定</option>
+            <option value="unfit">不适合</option>
+            <option value="guest_post">接受投稿</option>
+            <option value="none">未评估</option>
+        </select>
+        <select class="form-select" x-model.number="per_page" @change="page=1; loadData()" style="width:100px;" title="每页行数">
+            <option value="20">20/页</option>
+            <option value="50">50/页</option>
+            <option value="100">100/页</option>
+            <option value="200">200/页</option>
+        </select>
+        <button @click="loadData()" class="btn btn-outline">搜索</button>
+        <div class="spacer"></div>
+        <button @click="bulkApprove()" class="btn btn-primary" :disabled="selectedIds.length === 0">
+            批量收录 (<span x-text="selectedIds.length"></span>)
+        </button>
+        <button @click="bulkReject()" class="btn btn-danger" :disabled="selectedIds.length === 0">
+            批量拒绝 (<span x-text="selectedIds.length"></span>)
+        </button>
+    </div>
+
+    <!-- Table -->
+    <div class="table-container">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th><input type="checkbox" @change="toggleAll($event)"></th>
+                    <th>邮箱</th>
+                    <th>域名</th>
+                    <th>适配</th>
+                    <th>校验</th>
+                    <th>评分</th>
+                    <th>来源URL</th>
+                    <th>发现次数</th>
+                    <th>猜测姓名</th>
+                    <th>状态</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="item in items" :key="item.id">
+                    <tr>
+                        <td>
+                            <input type="checkbox" :value="item.id" :checked="selectedIds.includes(item.id)"
+                                @change="toggleSelect(item.id)">
+                        </td>
+                        <td>
+                            <span x-text="item.email"></span>
+                            <template x-if="item.is_free_provider">
+                                <span class="badge badge-secondary" style="font-size:10px;margin-left:4px">免费</span>
+                            </template>
+                            <template x-if="item.domain_mismatch_flag">
+                                <span class="badge badge-warning" style="font-size:10px;margin-left:4px">域名不一致</span>
+                            </template>
+                        </td>
+                        <td>
+                            <span x-text="item.domain"></span>
+                            <template x-if="item.accepts_guest_post">
+                                <span class="badge badge-completed" style="font-size:10px;margin-left:4px"
+                                    :title="(item.guest_post_url || '') + (item.guest_post_email ? ' (' + item.guest_post_email + ')' : '')"
+                                    style="cursor:help">接受投稿</span>
+                            </template>
+                        </td>
+                        <td>
+                            <template x-if="item.domain_fitness">
+                                <span class="badge" :class="fitnessBadge(item.domain_fitness)"
+                                    x-text="fitnessLabel(item.domain_fitness)"
+                                    :title="item.domain_fitness_reason || ''"
+                                    style="cursor:help"></span>
+                            </template>
+                            <template x-if="item.fitness_override">
+                                <span style="font-size:10px; color:#888; margin-left:2px">(覆写)</span>
+                            </template>
+                            <template x-if="!item.domain_fitness">
+                                <span style="color:#999">-</span>
+                            </template>
+                        </td>
+                        <td>
+                            <template x-if="item.validation_status">
+                                <span class="badge" :class="validationBadge(item.validation_status)"
+                                    x-text="item.validation_status" @click="showValidation(item)"
+                                    style="cursor:pointer"></span>
+                            </template>
+                            <template x-if="!item.validation_status">
+                                <span style="color:#999">-</span>
+                            </template>
+                        </td>
+                        <td>
+                            <template x-if="item.validation_score !== null && item.validation_score !== undefined">
+                                <span x-text="item.validation_score"
+                                    :style="{color: item.validation_score >= 80 ? '#22c55e' : item.validation_score >= 55 ? '#f59e0b' : '#ef4444'}"></span>
+                            </template>
+                        </td>
+                        <td>
+                            <template x-if="item.source_url">
+                                <a :href="item.source_url.split(',')[0].trim()" target="_blank"
+                                    style="max-width:180px;display:inline-block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                                    x-text="item.source_url.split(',')[0].trim()"></a>
+                            </template>
+                        </td>
+                        <td x-text="item.discovery_count"></td>
+                        <td x-text="item.name_guess || '-'"></td>
+                        <td>
+                            <span class="badge" :class="{
+                                      'badge-warning': item.review_status === 'pending',
+                                      'badge-success': item.review_status === 'approved',
+                                      'badge-danger': item.review_status === 'rejected'
+                                  }"
+                                x-text="{'pending':'待审核','approved':'已收录','rejected':'已拒绝'}[item.review_status] || item.review_status">
+                            </span>
+                        </td>
+                        <td style="white-space:nowrap;">
+                            <button class="btn btn-sm" @click="openEdit(item)">编辑</button>
+                            <button class="btn btn-sm btn-primary" @click="approveOne(item.id)"
+                                x-show="item.review_status === 'pending' && item.domain_fitness !== 'unfit'">收录</button>
+                            <button class="btn btn-sm btn-danger" @click="rejectOne(item.id)"
+                                x-show="item.review_status === 'pending'">拒绝</button>
+                            <button class="btn btn-sm" @click="revalidateOne(item.id)" title="重新校验">校验</button>
+                            <button class="btn btn-sm btn-danger" @click="deleteOne(item.id)">删除</button>
+                        </td>
+                    </tr>
+                </template>
+                <tr x-show="items.length === 0">
+                    <td colspan="11" style="text-align:center; padding:2rem; color:#999;">暂无数据</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Pagination -->
+    <div class="pagination" x-show="totalPages > 1">
+        <button class="btn btn-sm" @click="page > 1 && (page--, loadData())" :disabled="page <= 1">上一页</button>
+        <span x-text="`第 ${page} / ${totalPages} 页 (共 ${total} 条)`"></span>
+        <button class="btn btn-sm" @click="page < totalPages && (page++, loadData())"
+            :disabled="page >= totalPages">下一页</button>
+    </div>
+
+    <!-- Validation Detail Modal -->
+    <div class="modal-overlay" x-show="validationModal" x-cloak @click.self="validationModal = false">
+        <div class="modal" style="width:540px">
+            <div class="modal-title">邮箱校验详情</div>
+            <div style="margin-bottom:12px;">
+                <strong>邮箱：</strong><span x-text="validationDetail.email"></span><br>
+                <strong>状态：</strong>
+                <span class="badge" :class="validationBadge(validationDetail.validation_status)"
+                    x-text="validationDetail.validation_status"></span>
+                <strong style="margin-left:12px">评分：</strong><span x-text="validationDetail.validation_score"></span>
+            </div>
+            <div style="margin-bottom:12px;">
+                <template x-if="validationDetail.is_disposable">
+                    <div style="color:var(--danger)">一次性邮箱域名</div>
+                </template>
+                <template x-if="validationDetail.is_free_provider">
+                    <div style="color:var(--warning)">免费邮箱提供商</div>
+                </template>
+                <template x-if="validationDetail.domain_mismatch_flag">
+                    <div style="color:var(--warning)">邮箱域名与目标站不一致</div>
+                </template>
+                <template x-if="validationDetail.has_mx_or_mail_dns === true">
+                    <div style="color:var(--success)">MX/DNS 可收信</div>
+                </template>
+                <template x-if="validationDetail.has_mx_or_mail_dns === false">
+                    <div style="color:var(--danger)">MX/DNS 不可收信</div>
+                </template>
+            </div>
+            <div>
+                <strong>校验明细：</strong>
+                <ul style="margin-top:8px; padding-left:20px;">
+                    <template x-for="r in (validationDetail.validation_reasons || [])" :key="r.detail">
+                        <li :style="{color: r.severity === 'hard' ? 'var(--danger)' : r.severity === 'warn' ? 'var(--warning)' : 'var(--success)'}">
+                            <span x-text="r.detail"></span>
+                            <span style="color:var(--text-muted); font-size:12px; margin-left:4px"
+                                x-text="'[' + r.check + ']'"></span>
+                        </li>
+                    </template>
+                </ul>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="validationModal = false">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit Modal -->
+    <div class="modal-overlay" x-show="editModal" x-cloak @click.self="editModal = false">
+        <div class="modal" style="width:480px">
+            <div class="modal-title">编辑待审核联系人</div>
+            <div class="form-group">
+                <label class="form-label">猜测姓名</label>
+                <input type="text" class="form-input" x-model="editForm.name_guess">
+            </div>
+            <div class="form-group">
+                <label class="form-label">联系表单URL</label>
+                <input type="text" class="form-input" x-model="editForm.contact_form_url">
+            </div>
+            <div class="form-group">
+                <label class="form-label">社交链接</label>
+                <input type="text" class="form-input" x-model="editForm.social_links">
+            </div>
+            <div class="form-group">
+                <label class="form-label">备注</label>
+                <textarea class="form-textarea" x-model="editForm.notes" rows="3"></textarea>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" @click="editModal = false">取消</button>
+                <button class="btn btn-primary" @click="saveEdit()">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function stagedApp() {
+        return {
+            items: [],
+            stats: {},
+            search: '',
+            statusFilter: '',
+            validationFilter: '',
+            fitnessFilter: '',
+            page: 1,
+            per_page: 20,
+            total: 0,
+            totalPages: 1,
+            selectedIds: [],
+            editModal: false,
+            editId: null,
+            editForm: { name_guess: '', contact_form_url: '', social_links: '', notes: '' },
+            validationModal: false,
+            validationDetail: {},
+
+            async init() {
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            async loadData() {
+                const params = new URLSearchParams({
+                    page: this.page,
+                    per_page: this.per_page,
+                });
+                if (this.search) params.set('search', this.search);
+                if (this.statusFilter) params.set('status', this.statusFilter);
+                if (this.validationFilter) params.set('validation_status', this.validationFilter);
+                if (this.fitnessFilter) params.set('fitness', this.fitnessFilter);
+
+                const res = await fetch(`/api/staged-contacts/?${params}`);
+                const data = await res.json();
+                this.items = data.items;
+                this.total = data.total;
+                this.totalPages = data.total_pages;
+                this.selectedIds = [];
+            },
+
+            async loadStats() {
+                const res = await fetch('/api/staged-contacts/stats');
+                this.stats = await res.json();
+            },
+
+            validationBadge(status) {
+                const map = {
+                    '可发': 'badge-success',
+                    '谨慎': 'badge-warning',
+                    '不建议': 'badge-secondary',
+                    '无效': 'badge-danger',
+                };
+                return map[status] || 'badge-secondary';
+            },
+
+            fitnessBadge(fitness) {
+                const map = { fit: 'badge-success', maybe: 'badge-warning', unfit: 'badge-danger' };
+                return map[fitness] || 'badge-secondary';
+            },
+
+            fitnessLabel(fitness) {
+                const map = { fit: '适合', maybe: '待定', unfit: '不适合' };
+                return map[fitness] || fitness || '-';
+            },
+
+            showValidation(item) {
+                this.validationDetail = item;
+                this.validationModal = true;
+            },
+
+            toggleAll(event) {
+                if (event.target.checked) {
+                    this.selectedIds = this.items.map(i => i.id);
+                } else {
+                    this.selectedIds = [];
+                }
+            },
+
+            toggleSelect(id) {
+                const idx = this.selectedIds.indexOf(id);
+                if (idx >= 0) {
+                    this.selectedIds.splice(idx, 1);
+                } else {
+                    this.selectedIds.push(id);
+                }
+            },
+
+            async bulkApprove() {
+                if (this.selectedIds.length === 0) return;
+                // Filter out unfit items from selection
+                const unfitIds = this.items
+                    .filter(i => this.selectedIds.includes(i.id) && i.domain_fitness === 'unfit')
+                    .map(i => i.id);
+                const safeIds = this.selectedIds.filter(id => !unfitIds.includes(id));
+                if (unfitIds.length > 0) {
+                    alert(`已自动排除 ${unfitIds.length} 条"不适合"域名的记录`);
+                }
+                if (safeIds.length === 0) {
+                    alert('没有可收录的记录（所选记录均来自不适合的域名）');
+                    return;
+                }
+                if (!confirm(`确定收录选中的 ${safeIds.length} 条记录?`)) return;
+                const res = await fetch('/api/staged-contacts/approve', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ids: safeIds }),
+                });
+                const data = await res.json();
+                let msg = `收录完成: 新增 ${data.created}, 合并 ${data.merged}, 被拦截 ${data.blocked}`;
+                if (data.pending_research) {
+                    msg += `\n\n⏳ ${data.pending_research} 条记录的域名正在后台补 AI 研究（涉及 ${data.pending_research_domains} 个域名），稍后再次点击收录即可。`;
+                }
+                alert(msg);
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            async bulkReject() {
+                if (this.selectedIds.length === 0) return;
+                if (!confirm(`确定拒绝选中的 ${this.selectedIds.length} 条记录?`)) return;
+                await fetch('/api/staged-contacts/reject', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ids: this.selectedIds }),
+                });
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            async approveOne(id) {
+                await fetch('/api/staged-contacts/approve', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ids: [id] }),
+                });
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            async rejectOne(id) {
+                await fetch('/api/staged-contacts/reject', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ids: [id] }),
+                });
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            async revalidateOne(id) {
+                const res = await fetch(`/api/staged-contacts/${id}/revalidate`, { method: 'POST' });
+                if (res.ok) {
+                    await this.loadData();
+                } else {
+                    const err = await res.json();
+                    alert('校验失败: ' + (err.detail || '未知错误'));
+                }
+            },
+
+            async deleteOne(id) {
+                if (!confirm('确定删除该记录?')) return;
+                await fetch(`/api/staged-contacts/${id}`, { method: 'DELETE' });
+                await this.loadData();
+                await this.loadStats();
+            },
+
+            openEdit(item) {
+                this.editId = item.id;
+                this.editForm = {
+                    name_guess: item.name_guess || '',
+                    contact_form_url: item.contact_form_url || '',
+                    social_links: item.social_links || '',
+                    notes: item.notes || '',
+                };
+                this.editModal = true;
+            },
+
+            async saveEdit() {
+                await fetch(`/api/staged-contacts/${this.editId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(this.editForm),
+                });
+                this.editModal = false;
+                await this.loadData();
+            },
+        };
+    }
+</script>
+{% endblock %}
