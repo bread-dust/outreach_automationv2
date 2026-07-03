@@ -18,6 +18,7 @@ import queue
 import re
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -26,7 +27,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from core.ai_client import parse_ai_json, responses_with_search
-from core.config import AI_RESEARCH_TIMEOUT, get_ai_model
+from core.config import AI_RESEARCH_REQUEST_INTERVAL_SECONDS, AI_RESEARCH_TIMEOUT, get_ai_model
 from core.database import SessionLocal
 from core.models import AiResearchCache
 from services.events import log_event
@@ -139,8 +140,46 @@ AIISH_PHRASE_HINTS = (
     "do not contact us about guest posts",
 )
 
-# Serialize AI API calls when called from parallel crawl workers.
+# Serialize and throttle AI API calls when called from parallel workers.
 _ai_call_lock = threading.Lock()
+_last_ai_request_started_at = 0.0
+_recent_research_failures: deque[dict] = deque(maxlen=50)
+_failure_lock = threading.Lock()
+
+
+def _wait_for_ai_request_slot() -> None:
+    """Throttle AI research starts so queued work does not burst provider calls."""
+    global _last_ai_request_started_at
+    if AI_RESEARCH_REQUEST_INTERVAL_SECONDS <= 0:
+        _last_ai_request_started_at = time.monotonic()
+        return
+
+    now = time.monotonic()
+    elapsed = now - _last_ai_request_started_at
+    wait_seconds = AI_RESEARCH_REQUEST_INTERVAL_SECONDS - elapsed
+    if wait_seconds > 0:
+        logger.info("AI research throttle sleeping %.1fs before next request", wait_seconds)
+        time.sleep(wait_seconds)
+    _last_ai_request_started_at = time.monotonic()
+
+
+def record_ai_research_failure(record: str, exc: Exception | str, *, source: str) -> None:
+    """Keep recent background AI research failures visible to the UI."""
+    message = str(exc)
+    item = {
+        "record": record,
+        "source": source,
+        "message": message[:500],
+        "at": datetime.utcnow().isoformat(),
+    }
+    with _failure_lock:
+        _recent_research_failures.appendleft(item)
+
+
+def get_recent_research_failures() -> list[dict]:
+    """Return newest-first recent failures for queue diagnostics."""
+    with _failure_lock:
+        return list(_recent_research_failures)
 
 # Background research queue: single worker thread avoids thread pile-up.
 # A side `_in_queue` set + `_queue_lock` deduplicates pending domains so
@@ -148,8 +187,9 @@ _ai_call_lock = threading.Lock()
 # stack the same domain N times and waste tokens. Reads of the set use
 # the same lock; the worker removes from the set right before processing
 # so a re-enqueue while research is *running* still goes through.
-_research_queue: queue.Queue[str] = queue.Queue()
+_research_queue: queue.Queue[dict] = queue.Queue()
 _in_queue: set[str] = set()
+_active_record: str | None = None
 _queue_lock = threading.Lock()
 _worker_started = False
 _worker_start_lock = threading.Lock()
@@ -161,20 +201,34 @@ _SHOP_PROFILES_PATH = (
 
 def _research_worker_loop():
     """Single background thread that drains the research queue sequentially."""
+    global _active_record
     while True:
-        domain = _research_queue.get()
+        item = _research_queue.get()
+        if isinstance(item, dict):
+            domain = item["record"]
+            force_refresh = bool(item.get("force_refresh"))
+            source = item.get("source") or "queue"
+        else:
+            domain = item
+            force_refresh = False
+            source = "queue"
         # Drop from the dedup set right before work begins so re-enqueues
         # while a domain is mid-research are still accepted (the cache
         # check inside research_domain will short-circuit if fresh).
         with _queue_lock:
             _in_queue.discard(domain)
+            _active_record = domain
         db = SessionLocal()
         try:
-            research_domain(db, domain)
+            research_domain(db, domain, force_refresh=force_refresh)
             logger.info("Background AI research completed for %s", domain)
         except Exception as exc:  # pragma: no cover - background thread
+            record_ai_research_failure(domain, exc, source=source)
             logger.warning("Background AI research failed for %s: %s", domain, exc)
         finally:
+            with _queue_lock:
+                if _active_record == domain:
+                    _active_record = None
             db.close()
             _research_queue.task_done()
 
@@ -183,14 +237,29 @@ def get_research_queue_status() -> dict:
     """Snapshot of the background research queue for UI/diagnostics."""
     with _queue_lock:
         pending = sorted(_in_queue)
+        active_record = _active_record
+        active = [active_record] if active_record else []
+    record_count = _research_queue.qsize() + len(active)
     return {
         "queue_size": _research_queue.qsize(),
+        "record_count": record_count,
         "pending_domains": pending,
+        "pending_records": pending,
+        "active_record": active_record,
+        "active_records": active,
         "worker_running": _worker_started,
+        "request_interval_seconds": AI_RESEARCH_REQUEST_INTERVAL_SECONDS,
+        "recent_failures": get_recent_research_failures(),
     }
 
 
-def enqueue_research(domain: str, *, db: Session | None = None) -> bool:
+def enqueue_research(
+    domain: str,
+    *,
+    db: Session | None = None,
+    force_refresh: bool = False,
+    source: str = "queue",
+) -> bool:
     """Add a domain to the background research queue.
 
     Returns True if the domain was enqueued, False if it was gated out.
@@ -227,7 +296,11 @@ def enqueue_research(domain: str, *, db: Session | None = None) -> bool:
             logger.debug("enqueue_research dedup: %s already pending", domain)
             return False
         _in_queue.add(domain)
-    _research_queue.put(domain)
+    _research_queue.put({
+        "record": domain,
+        "force_refresh": force_refresh,
+        "source": source,
+    })
     return True
 
 
@@ -615,6 +688,7 @@ def research_domain(db: Session, domain: str, force_refresh: bool = False) -> Ai
             return cached
 
         try:
+            _wait_for_ai_request_slot()
             resp_data = responses_with_search(
                 messages=[{"role": "user", "content": user_msg}],
                 system=system_prompt,
@@ -785,10 +859,9 @@ def batch_research(
         try:
             results.append(research_domain(db, cleaned, force_refresh=force_refresh))
         except Exception as exc:
+            record_ai_research_failure(cleaned, exc, source="batch_research")
             logger.error("Batch research failed for %s: %s", cleaned, exc)
             continue
-
-        time.sleep(1)
     return results
 
 
@@ -915,9 +988,9 @@ def check_ai_health(db: Session) -> dict:  # noqa: ARG001 - kept for API signatu
         from core.ai_client import chat_completion
 
         reply = chat_completion(
-            messages=[{"role": "user", "content": "Say OK"}],
-            max_tokens=10,
-            timeout=15,
+            messages=[{"role": "user", "content": "Reply with exactly: OK"}],
+            max_tokens=256,
+            timeout=30,
             max_retries=2,
         )
         return {

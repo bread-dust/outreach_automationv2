@@ -18,12 +18,12 @@ logger = logging.getLogger(__name__)
 # Background AI research coordination.
 #   _research_in_flight  : domains currently being researched (across all threads)
 #   _research_lock       : guards _research_in_flight
-#   _research_semaphore  : caps concurrent AI calls so a burst of approve
-#                          clicks doesn't fan out into N parallel AI requests
-#                          (which trip provider rate limits and waste tokens).
+#   _research_semaphore  : keeps staged-approval research single-file; the
+#                          central AI research service also enforces the
+#                          configured request interval between provider calls.
 _research_in_flight: set[str] = set()
 _research_lock = threading.Lock()
-_research_semaphore = threading.BoundedSemaphore(3)
+_research_semaphore = threading.BoundedSemaphore(1)
 
 
 def get_research_in_flight() -> list[str]:
@@ -50,7 +50,10 @@ def _spawn_background_research(domains: list[str]) -> list[str]:
         return []
 
     def _runner():
-        from services.ai_research import research_domain as _ai_research
+        from services.ai_research import (
+            record_ai_research_failure,
+            research_domain as _ai_research,
+        )
         bg_db = SessionLocal()
         try:
             for d in new_domains:
@@ -58,7 +61,8 @@ def _spawn_background_research(domains: list[str]) -> list[str]:
                     with _research_semaphore:
                         _ai_research(bg_db, d)
                     logger.info("Background AI research for %s completed", d)
-                except Exception:
+                except Exception as exc:
+                    record_ai_research_failure(d, exc, source="staged_approval")
                     logger.warning("Background AI research failed for %s", d, exc_info=True)
                 finally:
                     with _research_lock:

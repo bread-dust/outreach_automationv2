@@ -32,6 +32,7 @@ _DEFAULT_BASE_URLS = {
     "claude": "https://api.anthropic.com",
     "gemini": "https://generativelanguage.googleapis.com",
 }
+_GEMINI_MIN_OUTPUT_TOKENS = 256
 
 
 # ---------------------------------------------------------------------------
@@ -343,7 +344,7 @@ def _gemini_chat(
         "contents": contents,
         "generationConfig": {
             "temperature": temperature,
-            "maxOutputTokens": max_tokens,
+            "maxOutputTokens": max(max_tokens, _GEMINI_MIN_OUTPUT_TOKENS),
         },
     }
 
@@ -367,7 +368,11 @@ def _gemini_chat(
         raise ValueError("Gemini returned no candidates")
     parts = candidates[0].get("content", {}).get("parts", [])
     texts = [p["text"] for p in parts if "text" in p]
-    return "\n".join(texts).strip()
+    text = "\n".join(texts).strip()
+    if not text:
+        finish_reason = candidates[0].get("finishReason", "unknown")
+        raise ValueError(f"Gemini returned empty text (finishReason={finish_reason})")
+    return text
 
 
 # ---------------------------------------------------------------------------

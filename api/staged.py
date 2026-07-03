@@ -170,5 +170,14 @@ def staged_stats(db: Session = Depends(get_db)):
 @router.get("/research-status")
 def research_status():
     """Domains with background AI research currently in flight."""
+    from core.config import AI_RESEARCH_REQUEST_INTERVAL_SECONDS
+    from services.ai_research import get_recent_research_failures
     in_flight = review_service.get_research_in_flight()
-    return {"in_flight": in_flight, "count": len(in_flight)}
+    return {
+        "in_flight": in_flight,
+        "active_records": in_flight,
+        "count": len(in_flight),
+        "record_count": len(in_flight),
+        "request_interval_seconds": AI_RESEARCH_REQUEST_INTERVAL_SECONDS,
+        "recent_failures": get_recent_research_failures(),
+    }

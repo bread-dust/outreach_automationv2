@@ -8,6 +8,8 @@ venv/
 env/
 
 # Local runtime data
+.env
+.env.*
 data/*.db
 data/*.db-*
 data/settings.json

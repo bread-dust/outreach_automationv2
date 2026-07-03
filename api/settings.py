@@ -103,9 +103,9 @@ def test_ai_connection():
 
     try:
         reply = chat_completion(
-            messages=[{"role": "user", "content": "Say OK"}],
-            max_tokens=10,
-            timeout=15,
+            messages=[{"role": "user", "content": "Reply with exactly: OK"}],
+            max_tokens=256,
+            timeout=30,
             max_retries=2,
         )
         return {

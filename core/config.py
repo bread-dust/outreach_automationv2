@@ -15,6 +15,29 @@ DB_PATH = DATA_DIR / "outreach.db"
 
 DATA_DIR.mkdir(exist_ok=True)
 
+
+def _load_local_env() -> None:
+    """Load simple KEY=VALUE pairs from .env without adding a dependency."""
+    env_path = BASE_DIR / ".env"
+    if not env_path.exists():
+        return
+    try:
+        lines = env_path.read_text("utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+_load_local_env()
+
 DATABASE_URL = f"sqlite:///{DB_PATH.as_posix()}"
 
 # ---------------------------------------------------------------------------
@@ -246,13 +269,14 @@ SUB2API_BASE = "http://8.135.23.5:8080"
 SUB2API_OPENAI_KEY = ""  # Bearer key — prefer runtime setting "ai_key" or legacy "sub2api_key"
 AI_PROVIDER = "openai"   # openai | claude | gemini
 AI_MODEL = "gpt-5.4"
-AI_RESEARCH_TIMEOUT = 60  # seconds
-AI_DRAFT_TIMEOUT = 60
+AI_RESEARCH_TIMEOUT = int(os.getenv("AI_RESEARCH_TIMEOUT", "120"))  # seconds
+AI_RESEARCH_REQUEST_INTERVAL_SECONDS = float(os.getenv("AI_RESEARCH_REQUEST_INTERVAL_SECONDS", "20"))
+AI_DRAFT_TIMEOUT = int(os.getenv("AI_DRAFT_TIMEOUT", "120"))
 
 
 def get_ai_provider() -> str:
     """Return the active AI provider (runtime setting > config constant)."""
-    return get_setting("ai_provider") or AI_PROVIDER
+    return get_setting("ai_provider") or os.getenv("AI_PROVIDER") or AI_PROVIDER
 
 
 def get_ai_base_url() -> str:
@@ -261,17 +285,30 @@ def get_ai_base_url() -> str:
     When empty, ``ai_client`` falls back to a provider-appropriate default
     (Sub2API for openai, api.anthropic.com for claude, googleapis for gemini).
     """
-    return get_setting("ai_base_url") or ""
+    return (
+        get_setting("ai_base_url")
+        or os.getenv("AI_BASE_URL")
+        or os.getenv("GOOGLE_GEMINI_BASE_URL")
+        or ""
+    )
 
 
 def get_ai_key() -> str:
     """Return the active AI API key (runtime setting > config constant)."""
-    return get_setting("ai_key") or get_setting("sub2api_key") or SUB2API_OPENAI_KEY
+    return (
+        get_setting("ai_key")
+        or get_setting("sub2api_key")
+        or os.getenv("AI_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or os.getenv("OPENAI_API_KEY")
+        or os.getenv("ANTHROPIC_API_KEY")
+        or SUB2API_OPENAI_KEY
+    )
 
 
 def get_ai_model() -> str:
     """Return the active AI model (runtime setting > config constant)."""
-    return get_setting("ai_model") or AI_MODEL
+    return get_setting("ai_model") or os.getenv("AI_MODEL") or os.getenv("GEMINI_MODEL") or AI_MODEL
 
 
 def is_ai_configured() -> bool:

@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # Bounded executor so repeated POSTs to /batch-research don't spawn unbounded
-# daemon threads. Two workers is enough — the underlying AI calls are already
-# serialised by services.ai_research's own lock.
+# daemon threads. Keep batch research single-file; the underlying AI calls are
+# also serialised and throttled by services.ai_research.
 #
 # Created lazily so a prior lifespan shutdown (which sets the slot back to
 # None) doesn't permanently break the next /batch-research call. Without this,
@@ -37,7 +37,7 @@ def _get_batch_research_executor() -> ThreadPoolExecutor:
         with _executor_lock:
             if _BATCH_RESEARCH_EXECUTOR is None:
                 _BATCH_RESEARCH_EXECUTOR = ThreadPoolExecutor(
-                    max_workers=2, thread_name_prefix="batch-research"
+                    max_workers=1, thread_name_prefix="batch-research"
                 )
     return _BATCH_RESEARCH_EXECUTOR
 
@@ -75,7 +75,7 @@ class ResearchRequest(BaseModel):
 class BatchResearchRequest(BaseModel):
     # Cap on list size guards against accidental 100k-domain submits that
     # would lock the executor for hours.
-    domains: list[str] = Field(..., max_length=2000)
+    domains: list[str] = Field(..., max_length=100)
     force_refresh: bool = False
 
 
@@ -195,14 +195,27 @@ def _run_batch_in_background(domains: list[str], force_refresh: bool):
 
 @router.post("/batch-research")
 def batch_research_domains(body: BatchResearchRequest, db: Session = Depends(get_db)):
-    """Start batch domain research in a background thread."""
-    domains = [d.strip() for d in body.domains if d.strip()]
+    """Queue batch research records for the throttled background worker."""
+    domains = list(dict.fromkeys(d.strip().lower() for d in body.domains if d.strip()))
     if not domains:
         raise HTTPException(status_code=400, detail="域名列表不能为空")
 
-    _get_batch_research_executor().submit(_run_batch_in_background, domains, body.force_refresh)
+    queued = 0
+    for domain in domains:
+        if ai_svc.enqueue_research(
+            domain,
+            db=db,
+            force_refresh=body.force_refresh,
+            source="batch_research",
+        ):
+            queued += 1
 
-    return {"message": f"已启动批量研究，共 {len(domains)} 个域名", "count": len(domains)}
+    skipped = len(domains) - queued
+    return {
+        "message": f"已加入AI研究队列 {queued} 条记录，跳过重复/拦截 {skipped} 条",
+        "count": queued,
+        "skipped": skipped,
+    }
 
 
 @router.get("/queue/status")

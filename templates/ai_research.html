@@ -30,6 +30,43 @@
         </div>
     </div>
 
+    <div class="card" style="padding:16px; margin-bottom:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap;">
+            <div>
+                <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+                    <strong>AI Research Queue</strong>
+                    <span class="badge" :class="queueBusy() ? 'badge-running' : 'badge-completed'"
+                        x-text="queueBusy() ? 'Running' : 'Idle'"></span>
+                </div>
+                <div style="color:#666; font-size:13px;" x-text="queueSummary()"></div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+                <span style="font-size:12px; color:#888;" x-text="'Last checked: ' + (queueLastChecked || '-')"></span>
+                <button class="btn btn-sm" @click="loadQueueStatus()">Refresh</button>
+            </div>
+        </div>
+        <div x-show="queueRecords().length > 0" style="margin-top:12px;">
+            <div style="font-size:12px; color:#888; margin-bottom:6px;">Queued / running records</div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; max-height:76px; overflow:auto;">
+                <template x-for="record in queueRecords()" :key="record">
+                    <span class="badge badge-blue" x-text="record"></span>
+                </template>
+            </div>
+        </div>
+        <div x-show="queueFailures().length > 0" style="margin-top:12px;">
+            <div style="font-size:12px; color:#ef4444; margin-bottom:6px;">Recent AI research failures</div>
+            <div style="display:grid; gap:6px; max-height:120px; overflow:auto;">
+                <template x-for="failure in queueFailures()" :key="failure.at + failure.record">
+                    <div style="font-size:12px; color:#991b1b; background:#fef2f2; border:1px solid #fecaca; border-radius:6px; padding:8px;">
+                        <strong x-text="failure.record || '-'"></strong>
+                        <span style="color:#777;" x-text="' · ' + failureTime(failure.at) + ' · ' + (failure.source || '-')"></span>
+                        <div style="margin-top:4px;" x-text="failure.message || 'Unknown error'"></div>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+
     <div class="toolbar" style="display:flex; gap:12px; margin-bottom:16px;">
         <input type="text" class="form-input" placeholder="Search domain / summary / observation..." x-model="search" @input.debounce.300ms="load()"
             style="flex:1; max-width:360px;">
@@ -272,6 +309,7 @@
             <div style="margin-bottom:12px;">
                 <label style="display:block; margin-bottom:4px; font-weight:600;">Domains (one per line)</label>
                 <textarea class="form-input" x-model="batchForm.domainsText" rows="8" style="width:100%;" placeholder="example1.com&#10;example2.com&#10;example3.com"></textarea>
+                <div style="font-size:12px; color:#888; margin-top:6px;">Max 100 records per batch. Requests are paced at 1 record every 20s.</div>
             </div>
             <div style="margin-bottom:16px;">
                 <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
@@ -314,6 +352,10 @@
             businessCollabCount: 0,
             directSubmitCount: 0,
             health: { available: false, message: 'checking...' },
+            queueStatus: { queue_size: 0, record_count: 0, pending_records: [], active_records: [], recent_failures: [], worker_running: false, request_interval_seconds: 20 },
+            stagedResearchStatus: { count: 0, record_count: 0, in_flight: [], active_records: [], recent_failures: [], request_interval_seconds: 20 },
+            queueLastChecked: '',
+            queueTimer: null,
             showDetailModal: false,
             detail: {},
             showSingleModal: false,
@@ -323,7 +365,8 @@
             batchForm: { domainsText: '', force_refresh: false },
 
             async init() {
-                await Promise.all([this.load(), this.loadStats(), this.checkHealth()]);
+                await Promise.all([this.load(), this.loadStats(), this.checkHealth(), this.loadQueueStatus()]);
+                this.queueTimer = setInterval(() => this.loadQueueStatus(), 5000);
             },
 
             async loadStats() {
@@ -358,6 +401,69 @@
                 } catch (e) {
                     this.health = { available: false, message: 'health check failed' };
                 }
+            },
+
+            async loadQueueStatus() {
+                try {
+                    const wasBusy = this.queueBusy();
+                    const [queue, staged] = await Promise.all([
+                        apiCall('/api/ai-research/queue/status'),
+                        apiCall('/api/staged-contacts/research-status'),
+                    ]);
+                    this.queueStatus = queue;
+                    this.stagedResearchStatus = staged;
+                    this.queueLastChecked = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                    if (wasBusy && !this.queueBusy()) {
+                        await Promise.all([this.load(), this.loadStats()]);
+                    }
+                } catch (e) {
+                    console.error('Failed to load AI research queue status', e);
+                }
+            },
+
+            queueRecords() {
+                const records = [
+                    ...(this.queueStatus.active_records || []),
+                    ...(this.queueStatus.pending_records || this.queueStatus.pending_domains || []),
+                    ...(this.stagedResearchStatus.active_records || []),
+                    ...(this.stagedResearchStatus.in_flight || []),
+                ];
+                return [...new Set(records)].sort();
+            },
+
+            queueFailures() {
+                const failures = [
+                    ...(this.queueStatus.recent_failures || []),
+                    ...(this.stagedResearchStatus.recent_failures || []),
+                ];
+                const seen = new Set();
+                return failures.filter(f => {
+                    const key = `${f.at}|${f.record}|${f.message}`;
+                    if (seen.has(key)) return false;
+                    seen.add(key);
+                    return true;
+                }).slice(0, 10);
+            },
+
+            queueBusy() {
+                return (this.queueStatus.record_count || this.queueStatus.queue_size || 0) > 0 || (this.stagedResearchStatus.record_count || this.stagedResearchStatus.count || 0) > 0;
+            },
+
+            queueSummary() {
+                const queued = this.queueStatus.record_count || this.queueStatus.queue_size || 0;
+                const staged = this.stagedResearchStatus.record_count || this.stagedResearchStatus.count || 0;
+                const interval = this.queueStatus.request_interval_seconds || this.stagedResearchStatus.request_interval_seconds || 20;
+                if (!queued && !staged) return `No records are waiting for AI research right now. Request pacing: 1 record every ${interval}s.`;
+                const parts = [];
+                if (queued) parts.push(`${queued} record(s) in the general queue`);
+                if (staged) parts.push(`${staged} record(s) being researched for staged-contact approval`);
+                parts.push(`pacing: 1 record every ${interval}s`);
+                return parts.join(' · ');
+            },
+
+            failureTime(iso) {
+                if (!iso) return '-';
+                return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
             },
 
             truncate(text, maxLen) {
@@ -447,6 +553,10 @@
                 if (!text) return;
                 const domains = text.split('\n').map(d => d.trim()).filter(Boolean);
                 if (!domains.length) return;
+                if (domains.length > 100) {
+                    alert('Batch research accepts up to 100 records at a time.');
+                    return;
+                }
                 try {
                     const res = await apiCall('/api/ai-research/batch-research', 'POST', {
                         domains,
@@ -455,7 +565,8 @@
                     toast(res.message, 'success');
                     this.showBatchModal = false;
                     this.batchForm = { domainsText: '', force_refresh: false };
-                    setTimeout(() => { this.load(); this.loadStats(); }, 3000);
+                    await this.loadQueueStatus();
+                    setTimeout(() => { this.load(); this.loadStats(); this.loadQueueStatus(); }, 3000);
                 } catch (e) {
                     alert('Batch research failed: ' + (e.message || e));
                 }

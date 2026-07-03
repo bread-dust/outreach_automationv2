@@ -43,6 +43,43 @@
         </div>
     </div>
 
+    <div class="card" style="padding:14px 16px; margin-bottom:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap;">
+            <div>
+                <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+                    <strong>AI研究状态</strong>
+                    <span class="badge" :class="researchBusy() ? 'badge-running' : 'badge-completed'"
+                        x-text="researchBusy() ? '后台研究中' : '空闲'"></span>
+                </div>
+                <div style="font-size:13px; color:#666;" x-text="researchStatusText()"></div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+                <span style="font-size:12px; color:#888;" x-text="'更新时间: ' + (researchLastChecked || '-')"></span>
+                <button class="btn btn-sm" @click="loadResearchStatus()">刷新</button>
+            </div>
+        </div>
+        <div x-show="researchRecords().length > 0" style="margin-top:10px;">
+            <div style="font-size:12px; color:#888; margin-bottom:6px;">正在补研究的记录</div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; max-height:70px; overflow:auto;">
+                <template x-for="record in researchRecords()" :key="record">
+                    <span class="badge badge-blue" x-text="record"></span>
+                </template>
+            </div>
+        </div>
+        <div x-show="researchFailures().length > 0" style="margin-top:10px;">
+            <div style="font-size:12px; color:#ef4444; margin-bottom:6px;">最近AI研究异常</div>
+            <div style="display:grid; gap:6px; max-height:110px; overflow:auto;">
+                <template x-for="failure in researchFailures()" :key="failure.at + failure.record">
+                    <div style="font-size:12px; color:#991b1b; background:#fef2f2; border:1px solid #fecaca; border-radius:6px; padding:8px;">
+                        <strong x-text="failure.record || '-'"></strong>
+                        <span style="color:#777;" x-text="' · ' + failureTime(failure.at) + ' · ' + (failure.source || '-')"></span>
+                        <div style="margin-top:4px;" x-text="failure.message || '未知错误'"></div>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+
     <!-- Toolbar -->
     <div class="toolbar">
         <input type="text" class="form-input" placeholder="搜索邮箱/域名..." x-model="search"
@@ -295,10 +332,15 @@
             editForm: { name_guess: '', contact_form_url: '', social_links: '', notes: '' },
             validationModal: false,
             validationDetail: {},
+            researchStatus: { count: 0, record_count: 0, in_flight: [], active_records: [], recent_failures: [], request_interval_seconds: 20 },
+            researchLastChecked: '',
+            researchTimer: null,
 
             async init() {
                 await this.loadData();
                 await this.loadStats();
+                await this.loadResearchStatus();
+                this.researchTimer = setInterval(() => this.loadResearchStatus(), 5000);
             },
 
             async loadData() {
@@ -322,6 +364,49 @@
             async loadStats() {
                 const res = await fetch('/api/staged-contacts/stats');
                 this.stats = await res.json();
+            },
+
+            async loadResearchStatus() {
+                try {
+                    const wasBusy = this.researchBusy();
+                    const res = await fetch('/api/staged-contacts/research-status');
+                    this.researchStatus = await res.json();
+                    this.researchLastChecked = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                    if (wasBusy && !this.researchBusy()) {
+                        await this.loadData();
+                        await this.loadStats();
+                    }
+                } catch (e) {
+                    console.error('加载AI研究状态失败', e);
+                }
+            },
+
+            researchBusy() {
+                return (this.researchStatus.record_count || this.researchStatus.count || 0) > 0;
+            },
+
+            researchRecords() {
+                const records = [
+                    ...(this.researchStatus.active_records || []),
+                    ...(this.researchStatus.in_flight || []),
+                ];
+                return [...new Set(records)].sort();
+            },
+
+            researchFailures() {
+                return (this.researchStatus.recent_failures || []).slice(0, 8);
+            },
+
+            researchStatusText() {
+                const count = this.researchStatus.record_count || this.researchStatus.count || 0;
+                const interval = this.researchStatus.request_interval_seconds || 20;
+                if (!count) return `当前没有未收录池触发的后台AI研究。队列节奏：每 ${interval} 秒处理 1 条记录。`;
+                return `${count} 条记录正在后台补AI研究，队列会每 ${interval} 秒处理 1 条记录。完成后页面会自动刷新，也可以稍后再次点击收录。`;
+            },
+
+            failureTime(iso) {
+                if (!iso) return '-';
+                return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
             },
 
             validationBadge(status) {
@@ -394,6 +479,7 @@
                 alert(msg);
                 await this.loadData();
                 await this.loadStats();
+                await this.loadResearchStatus();
             },
 
             async bulkReject() {
@@ -409,13 +495,18 @@
             },
 
             async approveOne(id) {
-                await fetch('/api/staged-contacts/approve', {
+                const res = await fetch('/api/staged-contacts/approve', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ ids: [id] }),
                 });
+                const data = await res.json();
+                if (data.pending_research) {
+                    toast('该域名正在后台补AI研究，完成后再收录', 'info');
+                }
                 await this.loadData();
                 await this.loadStats();
+                await this.loadResearchStatus();
             },
 
             async rejectOne(id) {
