@@ -156,21 +156,34 @@ def responses_with_search(
 def parse_ai_json(content: str) -> dict:
     """Extract JSON from AI response text.
 
-    Tries direct parse, then falls back to markdown code block extraction.
+    Tries direct parse, fenced code blocks, then the first balanced JSON value
+    embedded in surrounding prose.
     """
+    if not isinstance(content, str):
+        raise ValueError("Failed to parse JSON from AI response")
+
+    content = content.strip()
     try:
         return json.loads(content)
     except (json.JSONDecodeError, TypeError):
         pass
 
-    match = re.search(r"```(?:json)?\s*\n?(.*?)\n?\s*```", content, re.DOTALL)
-    if match:
+    for match in re.finditer(r"```(?:json)?\s*\n?(.*?)\n?\s*```", content, re.DOTALL):
         try:
             return json.loads(match.group(1))
         except (json.JSONDecodeError, TypeError):
             pass
 
-    raise ValueError("Failed to parse JSON from AI response")
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"[\{\[]", content):
+        try:
+            parsed, _ = decoder.raw_decode(content[match.start():])
+            return parsed
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+    preview = content[:300].replace("\n", "\\n")
+    raise ValueError(f"Failed to parse JSON from AI response: {preview!r}")
 
 
 # ---------------------------------------------------------------------------
